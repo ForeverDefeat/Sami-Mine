@@ -64,21 +64,29 @@ data class InstrumentDefinition(
     val recallPeriod: String, val questions: List<InstrumentQuestion>, val authorized: Boolean,
     val permissionReference: String?, val approvalReference: String?,
     val scoringMethod: String = "ORDINAL_ONLY",
+    val trial: Boolean = false,
+    val sourceReference: String = "",
+    val displayName: String = id.label,
 ) {
-    val available: Boolean get() = authorized && language == "es-PE" && version.isNotBlank() &&
-        !permissionReference.isNullOrBlank() && !approvalReference.isNullOrBlank() && instructions.isNotBlank() && recallPeriod.isNotBlank() &&
+    val protocolVersion: String get() = if (trial) "trial-${id.name.lowercase()}-v1" else version
+    val available: Boolean get() = (if (trial) !authorized && sourceReference.isNotBlank() && language in setOf("es", "es-CO", "es-ES", "es-PE")
+        else authorized && language == "es-PE" && !permissionReference.isNullOrBlank() && !approvalReference.isNullOrBlank()) && version.isNotBlank() &&
+        displayName.isNotBlank() && instructions.isNotBlank() && recallPeriod.isNotBlank() &&
         questions.isNotEmpty() && questions.map { it.id }.distinct().size == questions.size &&
         questions.all { it.text.isNotBlank() && it.options.size >= 2 && it.options.all { o -> o.label.isNotBlank() } && it.options.map { o -> o.code }.distinct().size == it.options.size } &&
         (id != InstrumentId.BORG || questions.size == 1 && questions.first().options.map { it.ordinal } == (6..20).toList()) &&
         (id != InstrumentId.KSS || questions.size == 1 && questions.first().options.map { it.ordinal } == (1..9).toList()) &&
-        (id != InstrumentId.CHALDER || scoringMethod in setOf("AUTHORIZED_ORDINAL_SUM", "ORDINAL_ONLY"))
+        (id != InstrumentId.CHALDER || scoringMethod in setOf("AUTHORIZED_ORDINAL_SUM", "ORDINAL_ONLY", "TRIAL_ORDINAL_SUM")) &&
+        (!trial || id in setOf(InstrumentId.KSS, InstrumentId.CHALDER) && questions.size <= 30 &&
+            scoringMethod in setOf("ORDINAL_ONLY", "TRIAL_ORDINAL_SUM") &&
+            (id != InstrumentId.KSS || scoringMethod == "ORDINAL_ONLY") &&
+            questions.all { q -> q.options.size <= 9 && q.options.map { it.ordinal }.distinct().size == q.options.size &&
+                q.options.all { it.ordinal in 0..9 } })
 }
 
 /** Borg is retained in InstrumentId for historical records, but is outside the current study scope. */
 object InstrumentCatalog {
-    val definitions: List<InstrumentDefinition> = InstrumentId.entries.filterNot { it == InstrumentId.BORG }.map {
-        InstrumentDefinition(it, "", "es-PE", "", "", emptyList(), false, null, null)
-    }
+    val definitions: List<InstrumentDefinition> = TrialInstruments.definitions
 }
 
 enum class ModuleKind { COGNITIVE, QUESTIONNAIRE }
@@ -93,7 +101,7 @@ object BatteryCatalog {
             CognitiveTestType.DSST -> "Asocia seis símbolos con sus dígitos durante 60 segundos"
             CognitiveTestType.N_BACK -> "Compara cada símbolo con el anterior"
         }, ModuleKind.COGNITIVE, it.version, true) } + instruments.filterNot { it.id == InstrumentId.BORG }.map {
-            BatteryModule(it.id.name, it.id.label, if (it.available) it.recallPeriod else "Pendiente de versión autorizada en español", ModuleKind.QUESTIONNAIRE, it.version, it.available)
+            BatteryModule(it.id.name, it.displayName, if (it.available) it.recallPeriod else "Pendiente de versión autorizada en español", ModuleKind.QUESTIONNAIRE, it.protocolVersion, it.available)
         }
 }
 
@@ -102,7 +110,8 @@ data class AssessmentSession(val id: String, val workerId: String, val shift: Sh
     val bundleVersion: String = "demo-brief-v1")
 data class SelfReport(val id: String, val workerId: String, val shift: Shift, val assessmentId: String?, val instrumentId: InstrumentId,
     val instrumentVersion: String, val language: String, val answeredAtMillis: Long, val answers: Map<String, Int>,
-    val omitted: Boolean, val context: String?, val moment: String?, val total: Int? = null, val scoringMethod: String = "ORDINAL_ONLY")
+    val omitted: Boolean, val context: String?, val moment: String?, val total: Int? = null, val scoringMethod: String = "ORDINAL_ONLY",
+    val definitionSnapshot: InstrumentDefinition? = null)
 
 object EducationalContent {
     const val VERSION = "general-v1"

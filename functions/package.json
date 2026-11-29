@@ -1,0 +1,16 @@
+{
+  "name": "samimine-management",
+  "private": true,
+  "type": "module",
+  "main": "index.mjs",
+  "engines": {
+    "node": "22"
+  },
+  "dependencies": {
+    "firebase-admin": "14.5.0",
+    "firebase-functions": "7.4.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

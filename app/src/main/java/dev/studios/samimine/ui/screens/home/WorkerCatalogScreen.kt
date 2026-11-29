@@ -39,11 +39,16 @@ fun WorkerCatalogScreen(
     startPvt: () -> Unit,
     chooseTest: (CognitiveTestType) -> Unit,
     openInstrument: (InstrumentId) -> Unit,
+    refreshInstruments: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(SamiDimens.Page),
         verticalArrangement = Arrangement.spacedBy(20.dp)) {
         Text(if (questionnaires) "Cuestionarios" else "Pruebas", style = MaterialTheme.typography.headlineMedium)
         DemoLabel()
+        if (questionnaires) {
+            Text(TrialInstruments.NOTICE, style = MaterialTheme.typography.bodyMedium, color = MutedInk)
+            TextButton(refreshInstruments, enabled = enabled) { Text("Actualizar cuestionarios") }
+        }
         Text(if (questionnaires) "Cuestionarios de somnolencia actual y fatiga. Consulta sus instrucciones y disponibilidad antes de comenzar."
             else "Elige una actividad para ver sus instrucciones y comenzar.", style = MaterialTheme.typography.bodyMedium, color = MutedInk)
         val modules = BatteryCatalog.modules(instruments).filter { (it.kind == ModuleKind.QUESTIONNAIRE) == questionnaires }
@@ -53,7 +58,7 @@ fun WorkerCatalogScreen(
                 title = type?.displayName() ?: module.title,
                 status = if (!module.available) "Pendiente de habilitación · Ver disponibilidad"
                     else if (type in setOf(CognitiveTestType.DSST, CognitiveTestType.N_BACK)) "Disponible · Demo experimental"
-                    else "Disponible · Modo demostración",
+                    else if (questionnaires) "Disponible · Versión de prueba" else "Disponible · Modo demostración",
                 icon = when (module.id) {
                     "PVT" -> SamiIcons.Bolt
                     "FLANKER" -> SamiIcons.ArrowRight

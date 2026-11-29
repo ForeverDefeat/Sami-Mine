@@ -20,11 +20,21 @@ class GuidedBatteryPersistenceTest {
     private val definition = BatteryDefinition("default", "Demo", 1, "mine", listOf("PVT", "FLANKER"),
         mapOf("PVT" to "demo-pvt-v1", "FLANKER" to "demo-flanker-v2"))
     private fun open() {
-        db = Room.databaseBuilder(context, SamiMineDatabase::class.java, name).addMigrations(SamiMineDatabase.MIGRATION_5_6).build()
+        db = Room.databaseBuilder(context, SamiMineDatabase::class.java, name).addMigrations(SamiMineDatabase.MIGRATION_5_6, SamiMineDatabase.MIGRATION_6_7).build()
         repo = RoomEvaluationRepository(db)
     }
     @Before fun setup() { open() }
     @After fun cleanup() { db.close(); context.deleteDatabase(name) }
+    @Test fun questionnaireDefinitionsAreFrozenAcrossDatabaseReopening() = runBlocking {
+        val forms = TrialInstruments.definitions
+        val brief = BatteryDefinition.brief("mine", forms)
+        val run = GuidedBatteryRun("forms", "a", Shift.DAY, 100, brief, instrumentSnapshots = forms)
+        repo.startGuided(run)
+        db.close(); open()
+        val restored = repo.guided("forms", "a")!!
+        assertEquals(forms, restored.instrumentSnapshots)
+        assertEquals("trial-kss-r0", restored.instrumentSnapshots!!.first().version)
+    }
     private fun run() = GuidedBatteryRun("r", "a", Shift.DAY, 100, definition)
     private fun pvt(id: String = "p") = Evaluation(id, Worker("a", "Demo", "Area", "Demo"), Shift.DAY, 101, PvtConfiguration())
 

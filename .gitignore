@@ -78,3 +78,6 @@ pilot-accounts-*.json
 *.tmp
 *.bak
 *~
+
+# Recoverable snapshot before implementing the approved plan
+/implementation-backup/

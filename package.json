@@ -9,7 +9,9 @@
     "test:rules": "npx --no-install firebase emulators:exec --project demo-samimine --only auth,firestore \"node --test scripts/firebase/rules.test.mjs\"",
     "seed:emulator": "node scripts/firebase/seed.mjs --emulator",
     "seed:dev": "node scripts/firebase/seed.mjs --project samimine-dev",
-    "deploy:rules": "npx --no-install firebase deploy --project samimine-dev --only firestore:rules,firestore:indexes"
+    "deploy:rules": "npx --no-install firebase deploy --project samimine-dev --only firestore:rules,firestore:indexes",
+    "test:management": "npx --no-install firebase --config firebase.test.json emulators:exec --project demo-samimine --only auth,firestore,functions \"node scripts/firebase/run-management-tests.mjs\"",
+    "test:management:android": "npx --no-install firebase --config firebase.test.json emulators:exec --project demo-samimine --only auth,firestore,functions \"node scripts/firebase/run-management-tests.mjs --android\""
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "6.0.0",

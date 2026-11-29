@@ -254,6 +254,9 @@ fun CognitiveResultScreen(session: CognitiveTestSession, fromHistory: Boolean, f
         DemoLabel()
         Text(session.type.displayName(), style = MaterialTheme.typography.headlineMedium)
         Text(session.status.displayName(), style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+        key(session.id) {
+            dev.studios.samimine.ui.screens.home.WorkerResultRecommendations(WorkerRecommendations.accuracy(session))
+        }
         Text("Este resumen describe esta actividad. No determina si estás apto para trabajar.", style = MaterialTheme.typography.bodyMedium, color = MutedInk, modifier = Modifier.fillMaxWidth())
         Text("${session.protocolVersion} · Cálculo ${session.calculationVersion}", style = MaterialTheme.typography.bodySmall, color = AuxiliaryInk)
         if (session.status in setOf(CognitiveSessionStatus.INCOMPLETE, CognitiveSessionStatus.INVALID)) {

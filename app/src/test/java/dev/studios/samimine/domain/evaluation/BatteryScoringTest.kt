@@ -124,7 +124,7 @@ class BatteryScoringTest {
     @Test fun questionnairesCannotBeEnabledByAuthorizationFlagAlone() {
         assertEquals(8, BatteryCatalog.modules().size)
         assertFalse(BatteryCatalog.modules().any { it.id == "BORG" })
-        assertTrue(InstrumentCatalog.definitions.all { !it.available })
+        assertTrue(InstrumentCatalog.definitions.all { it.available && it.trial && !it.authorized })
         assertTrue(InstrumentCatalog.definitions.all { !it.copy(authorized = true).available })
         val fixture = InstrumentDefinition(InstrumentId.KSS, "fixture-v1", "es-PE", "Synthetic test instructions", "Synthetic test period",
             listOf(InstrumentQuestion("q", "Synthetic test question", (1..9).map { AnswerOption("$it", "Fixture $it", it) })), true, "fixture permission", "fixture approval")

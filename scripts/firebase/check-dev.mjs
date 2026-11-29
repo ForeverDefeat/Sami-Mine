@@ -1,4 +1,4 @@
-// Read-only cloud smoke check with the five provisioned fictitious accounts; no credentials are logged.
+// Cloud smoke check with fictitious accounts. Management reads generate server audit events. No credentials are logged.
 import { readFile } from 'node:fs/promises';
 import { initializeApp, deleteApp } from 'firebase/app';
 import { getAuth, signInWithEmailAndPassword, signOut } from 'firebase/auth';
@@ -15,15 +15,11 @@ const client = config.client.find(item => item.client_info.android_client_info.p
 const app = initializeApp({ projectId: 'samimine-dev', apiKey: client.api_key[0].current_key, appId: client.client_info.mobilesdk_app_id }, 'cloud-read-check');
 const auth = getAuth(app);
 const db = getFirestore(app);
-async function readyQuery(operation) {
-  for (let attempt = 0; ; attempt++) {
-    try { return await operation(); }
-    catch (error) {
-      if (error.code !== 'failed-precondition' || !error.message.includes('currently building') || attempt >= 11) throw error;
-      if (attempt === 0) console.log('An index is still building; waiting before verifying that query.');
-      await new Promise(resolve => setTimeout(resolve, 10_000));
-    }
-  }
+async function management(action,fields={}) {
+  const token=await auth.currentUser.getIdToken();
+  const response=await fetch('https://southamerica-east1-samimine-dev.cloudfunctions.net/management',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({action,...fields})});
+  assert.equal(response.status,200,'Management service must be deployed before running this check.');
+  return response.json();
 }
 try {
   for (const account of accounts.accounts) {
@@ -33,16 +29,14 @@ try {
     assert.equal(profile.get('uid'), account.uid);
     const role = profile.get('role');
     if (role === 'WELLBEING') {
-      const workers = await getDocsFromServer(query(collection(db, 'users'), where('organizationId', '==', 'pilot-mine'),
-        where('role', '==', 'WORKER'), where('active', '==', true), where('wellbeingUid', '==', account.uid), orderBy(documentId()), limit(25)));
-      assert.deepEqual(workers.docs.map(item => item.id).sort(), ['pilot-worker-a', 'pilot-worker-b']);
+      const workers = await management('users.list',{workersOnly:true});
+      assert.deepEqual(workers.users.map(item=>item.uid).sort(), ['pilot-worker-a','pilot-worker-b']);
       await assert.rejects(getDocFromServer(doc(db, 'users/pilot-worker-c')), error => error.code === 'permission-denied');
     }
     if (role === 'ADMIN') {
-      const workers = await getDocsFromServer(query(collection(db, 'users'), where('organizationId', '==', 'pilot-mine'),
-        where('role', '==', 'WORKER'), orderBy(documentId()), limit(25)));
-      assert.equal(workers.size, 3);
-      await readyQuery(() => getDocsFromServer(query(collection(db, 'users/pilot-worker-a/tracking'), orderBy('startedAtMillis', 'desc'), orderBy(documentId()), limit(25))));
+      const workers=await management('users.list',{workersOnly:true});
+      assert.equal(workers.users.length,3);
+      await management('runs.list',{workerUid:'pilot-worker-a'});
       await assert.rejects(getDocFromServer(doc(db, 'users/pilot-worker-a/results/connection-check')), error => error.code === 'permission-denied');
     }
     if (account.uid === 'pilot-worker-b') {

@@ -48,7 +48,7 @@ class BatteryEditorControllerTest {
     }
     @Test fun unavailableAndInvalidDraftsCannotBePublished() = runTest {
         var publications = 0; var saves = 0
-        val controller = BatteryEditorController(this, { original.copy(modules = listOf("KSS")) }, { saves++; it }, { publications++; published(it) })
+        val controller = BatteryEditorController(this, { original.copy(modules = listOf("BORG")) }, { saves++; it }, { publications++; published(it) })
         controller.loadIfNeeded(); runCurrent(); controller.publish(); runCurrent()
         assertEquals(0, publications)
         controller.change(original.copy(name = " ", modules = emptyList())); controller.save(); runCurrent()

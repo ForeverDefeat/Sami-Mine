@@ -65,10 +65,13 @@ class SamiMineViewModel(
     private val cognitiveRepository: CognitiveTestRepository? = repository as? CognitiveTestRepository,
     private val cognitiveUptimeMillis: () -> Long = { android.os.SystemClock.uptimeMillis() },
     private val batteryRepository: BatteryRepository? = repository as? BatteryRepository,
-    val instruments: List<InstrumentDefinition> = InstrumentCatalog.definitions,
+    instruments: List<InstrumentDefinition> = InstrumentCatalog.definitions,
     private val organizationId: String = "local-demo",
     private val batteryConfigLoader: suspend () -> Pair<BatteryDefinition?, String?> = { null to "Conéctate para descargar una batería publicada." },
+    private val instrumentLoader: (suspend () -> List<InstrumentDefinition>)? = null,
 ) : ViewModel() {
+    var instruments: List<InstrumentDefinition> = instruments
+        private set
     private val guidedRepository = repository as? GuidedBatteryRepository
     private var guidedHistoryJob: Job? = null
     private var pauseGuidedRequested = false
@@ -93,7 +96,12 @@ class SamiMineViewModel(
     private var referenceBound = false
     private var frameWatchdog: Job? = null
 
-    init { operation { repository.recoverInterrupted(); cognitiveRepository?.recoverCognitiveTests(); batteryRepository?.recoverAssessments(); guidedRepository?.recoverGuidedBatteries(); mutableState.update { it.copy(ready = true) } } }
+    init { operation { repository.recoverInterrupted(); cognitiveRepository?.recoverCognitiveTests(); batteryRepository?.recoverAssessments(); guidedRepository?.recoverGuidedBatteries(); instrumentLoader?.let { this.instruments = it() }; mutableState.update { it.copy(ready = true) } } }
+
+    fun refreshInstruments() {
+        if (instrumentLoader == null || state.value.destination != Destination.QUESTIONNAIRES) return
+        operation { instruments = instrumentLoader.invoke(); mutableState.update { it.copy(instrument = null) } }
+    }
 
     /**
      * Serializa escrituras mediante busy y conserva la acción original para reintentar.
@@ -717,7 +725,8 @@ class SamiMineViewModel(
         val report = SelfReport(UUID.randomUUID().toString(), current.worker!!.id, current.shift!!,
             if (current.briefActive) current.assessment?.id else null, definition.id, definition.version, definition.language,
             System.currentTimeMillis(), values, omitted, context, moment,
-            if (!omitted && definition.id == InstrumentId.CHALDER && definition.scoringMethod == "AUTHORIZED_ORDINAL_SUM") values.values.sum() else null, definition.scoringMethod)
+            if (!omitted && definition.id == InstrumentId.CHALDER && definition.scoringMethod in setOf("AUTHORIZED_ORDINAL_SUM", "TRIAL_ORDINAL_SUM")) values.values.sum() else null,
+            definition.scoringMethod, definition)
         operation {
             if (current.guidedActive && current.guidedRun != null) checkNotNull(guidedRepository).saveGuidedReport(current.guidedRun.id, current.guidedRun.nextStep, report)
             else checkNotNull(batteryRepository).saveSelfReport(report)
@@ -781,7 +790,8 @@ class SamiMineViewModel(
         try { definition.validate(instruments) } catch (_: IllegalArgumentException) {
             mutableState.update { it.copy(batteryMessage = "La batería contiene módulos no habilitados o incompatibles. Actualiza la aplicación.") }; return
         }
-        val run = GuidedBatteryRun(UUID.randomUUID().toString(), current.worker.id, current.shift, System.currentTimeMillis(), definition)
+        val run = GuidedBatteryRun(UUID.randomUUID().toString(), current.worker.id, current.shift, System.currentTimeMillis(), definition,
+            instrumentSnapshots = instruments.toList())
         operation {
             guidedRepository.startGuided(run)
             mutableState.update { it.copy(guidedRun = run, guidedActive = false, guidedDetail = false, briefActive = false, destination = Destination.BATTERY_OVERVIEW) }
@@ -798,7 +808,7 @@ class SamiMineViewModel(
         val current = state.value
         val run = current.guidedRun ?: return
         if (current.busy || current.error != null || run.terminal || run.shift != current.shift) return
-        try { run.definition.validate(instruments) } catch (_: IllegalArgumentException) {
+        try { run.definition.validate(run.instrumentSnapshots ?: instruments) } catch (_: IllegalArgumentException) {
             mutableState.update { it.copy(batteryMessage = "La versión de este recorrido no es compatible. Actualiza la aplicación o consulta al administrador.") }; return
         }
         operation {
@@ -811,7 +821,7 @@ class SamiMineViewModel(
                 resultFromHistory = false, evaluation = null, cognitiveSession = null, selfReport = null) }
             when (module) {
                 "PVT" -> mutableState.update { it.copy(destination = Destination.INSTRUCTIONS) }
-                "KSS", "BORG", "CHALDER" -> mutableState.update { it.copy(instrument = instruments.first { d -> d.id.name == module }, destination = Destination.QUESTIONNAIRE) }
+                "KSS", "BORG", "CHALDER" -> mutableState.update { it.copy(instrument = (active.instrumentSnapshots ?: instruments).first { d -> d.id.name == module }, destination = Destination.QUESTIONNAIRE) }
                 else -> {
                     prepareGuidedCognitive(CognitiveTestType.valueOf(module))
                 }

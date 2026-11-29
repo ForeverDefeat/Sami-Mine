@@ -16,7 +16,7 @@ import dev.studios.samimine.ui.theme.*
 @Composable
 fun QuestionnaireScreen(definition: InstrumentDefinition, brief: Boolean, enabled: Boolean,
     submit: (Map<String, String>, String?, String?, Boolean) -> Unit, back: () -> Unit) {
-    var answers by remember(definition.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var answers by remember(definition.id, definition.version) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var context by remember(definition.id) { mutableStateOf("") }
     var moment by remember(definition.id) { mutableStateOf("") }
     val complete = definition.questions.all { answers.containsKey(it.id) } &&
@@ -31,23 +31,24 @@ fun QuestionnaireScreen(definition: InstrumentDefinition, brief: Boolean, enable
     }) {
         DemoLabel()
         if (brief) Text("Recorrido breve · Paso 1 de 2", style = SamiTextStyles.SectionLabel, color = BrandBlue)
-        Text(definition.id.label, style = MaterialTheme.typography.headlineMedium)
+        Text(definition.displayName, style = MaterialTheme.typography.headlineMedium)
         if (!definition.available) {
             InfoCard("PENDIENTE DE HABILITACIÓN", "Este cuestionario necesita una versión autorizada en español, instrucciones y aprobación de contenido. Aún no se pueden registrar respuestas.")
             Text("Puedes realizar las pruebas cognitivas disponibles desde el catálogo.", style = MaterialTheme.typography.bodyLarge, color = MutedInk)
         } else {
+            if (definition.trial) InfoCard("VERSIÓN DE PRUEBA", TrialInstruments.NOTICE)
             Text(definition.instructions, style = MaterialTheme.typography.bodyLarge)
             Text(definition.recallPeriod, style = MaterialTheme.typography.bodyMedium, color = MutedInk)
             if (definition.id == InstrumentId.BORG) {
                 OutlinedTextField(context, { context = it }, enabled = enabled, label = { Text("Actividad realizada") }, modifier = Modifier.fillMaxWidth().testTag("borg-context"))
                 OutlinedTextField(moment, { moment = it }, enabled = enabled, label = { Text("Momento de la actividad") }, modifier = Modifier.fillMaxWidth().testTag("borg-moment"))
             }
-            definition.questions.forEach { question ->
+            definition.questions.forEachIndexed { index, question ->
                 ReferenceCard {
-                    Text(question.text, style = MaterialTheme.typography.titleMedium)
+                    Text("${index + 1}. ${question.text}", style = MaterialTheme.typography.titleMedium)
                     question.options.forEach { option ->
                         Row(Modifier.fillMaxWidth().heightIn(min = SamiDimens.TouchTarget)
-                            .selectable(answers[question.id] == option.code, enabled = enabled, role = Role.RadioButton,
+                            .testTag("answer-${question.id}-${option.code}").selectable(answers[question.id] == option.code, enabled = enabled, role = Role.RadioButton,
                                 onClick = { answers = answers + (question.id to option.code) }).padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             RadioButton(selected = answers[question.id] == option.code, onClick = null, enabled = enabled)
@@ -57,6 +58,7 @@ fun QuestionnaireScreen(definition: InstrumentDefinition, brief: Boolean, enable
                 }
             }
             Text("${definition.version} · ${definition.language}", style = MaterialTheme.typography.bodySmall, color = AuxiliaryInk)
+            Text(definition.sourceReference, style = MaterialTheme.typography.bodySmall, color = AuxiliaryInk)
         }
     }
 }
@@ -65,12 +67,18 @@ fun QuestionnaireScreen(definition: InstrumentDefinition, brief: Boolean, enable
 fun SelfReportResultScreen(report: SelfReport, fromHistory: Boolean, returnLabel: String = "Volver a cuestionarios", finish: () -> Unit) {
     ActionPage(scrollKey = report.id, action = { PrimaryAction(if (fromHistory) "Volver al historial" else returnLabel, onClick = finish) }) {
         DemoLabel()
-        Text(report.instrumentId.label, style = MaterialTheme.typography.headlineMedium)
+        Text(report.definitionSnapshot?.displayName ?: report.instrumentId.label, style = MaterialTheme.typography.headlineMedium)
+        if (report.definitionSnapshot?.trial == true) InfoCard("VERSIÓN DE PRUEBA", TrialInstruments.NOTICE)
         Text(if (report.omitted) "Respuesta omitida" else "Respuestas guardadas", style = MaterialTheme.typography.titleLarge)
         Text("${formatDate(report.answeredAtMillis)} · Turno ${report.shift.label}", style = MaterialTheme.typography.bodyMedium, color = MutedInk)
         if (report.omitted) Text("No se registró un valor. Esta ausencia no equivale a una puntuación de cero.", style = MaterialTheme.typography.bodyLarge)
-        else report.answers.entries.forEachIndexed { index, entry -> DataCard("Respuesta ${index + 1} · Valor ordinal", entry.value.toString(), Modifier.fillMaxWidth()) }
-        report.total?.let { DataCard("Total según versión autorizada", it.toString()) }
+        else report.answers.entries.forEachIndexed { index, entry ->
+            val question = report.definitionSnapshot?.questions?.firstOrNull { it.id == entry.key }
+            val option = question?.options?.firstOrNull { it.ordinal == entry.value }
+            DataCard(question?.text ?: "Respuesta ${index + 1} · Valor ordinal", "${entry.value}${option?.let { " · ${it.label}" }.orEmpty()}", Modifier.fillMaxWidth())
+        }
+        report.total?.let { DataCard(if (report.scoringMethod == "TRIAL_ORDINAL_SUM") "Suma descriptiva de prueba" else "Total según versión autorizada", it.toString()) }
+        report.definitionSnapshot?.let { Text(it.recallPeriod); Text(it.sourceReference, style = MaterialTheme.typography.bodySmall) }
         report.context?.let { InfoCard("ACTIVIDAD REALIZADA", it) }
         report.moment?.let { InfoCard("MOMENTO", it) }
         Text("${report.instrumentVersion} · ${report.language} · ${report.scoringMethod}", style = MaterialTheme.typography.bodySmall, color = AuxiliaryInk)

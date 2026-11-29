@@ -16,6 +16,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.studios.samimine.app.*
 import dev.studios.samimine.data.remote.FirebaseBatteryConfigurationRepository
+import dev.studios.samimine.data.remote.FirebasePreventiveRepository
+import dev.studios.samimine.data.remote.FirebaseInstrumentRepository
+import dev.studios.samimine.data.remote.TrialInstrumentRepository
 import dev.studios.samimine.domain.model.*
 import dev.studios.samimine.ui.components.*
 import dev.studios.samimine.ui.theme.*
@@ -32,12 +35,12 @@ data class ManagementActions(
     val saveWorker: (UserProfile, WorkerEditDraft) -> Unit = { _, _ -> }, val logout: () -> Unit = {},
 )
 
-data class WorkerEditDraft(val name: String, val area: String, val employment: String, val active: Boolean, val assigned: String?) {
+data class WorkerEditDraft(val name: String, val area: String, val employment: String, val active: Boolean, val assigned: String?, val assignedUids: List<String> = listOfNotNull(assigned)) {
     companion object {
-        fun from(worker: UserProfile?) = WorkerEditDraft(worker?.name.orEmpty(), worker?.area.orEmpty(), worker?.employment.orEmpty(), worker?.active ?: true, worker?.wellbeingUid)
+        fun from(worker: UserProfile?) = WorkerEditDraft(worker?.name.orEmpty(), worker?.area.orEmpty(), worker?.employment.orEmpty(), worker?.active ?: true, worker?.wellbeingUid, worker?.responsibleUids.orEmpty())
         val Saver = listSaver<WorkerEditDraft, String>(
-            save = { listOf(it.name, it.area, it.employment, it.active.toString(), it.assigned.orEmpty()) },
-            restore = { WorkerEditDraft(it[0], it[1], it[2], it[3].toBoolean(), it[4].ifEmpty { null }) })
+            save = { listOf(it.name, it.area, it.employment, it.active.toString(), it.assigned.orEmpty(), it.assignedUids.joinToString(",")) },
+            restore = { WorkerEditDraft(it[0], it[1], it[2], it[3].toBoolean(), it[4].ifEmpty { null }, it.getOrNull(5)?.split(",")?.filter { uid -> uid.isNotEmpty() } ?: listOfNotNull(it[4].ifEmpty { null })) })
     }
 }
 
@@ -46,6 +49,8 @@ internal fun ManagementScreen(state: AccessState, access: AccessViewModel) {
     val profile = state.session!!.profile
     DisposableEffect(state.selectedWorker?.uid) { val stop = access.watchWorker(); onDispose { stop() } }
     val repository = remember(profile.organizationId) { FirebaseBatteryConfigurationRepository(access.container.firestore, profile.organizationId) }
+    val preventiveRepository = remember(profile.organizationId) { FirebasePreventiveRepository(access.container.firestore, profile.organizationId) }
+    val instrumentRepository = remember(profile.organizationId) { FirebaseInstrumentRepository(access.container.firestore, profile.organizationId) }
     val scope = rememberCoroutineScope()
     val battery = remember(profile.uid) { BatteryEditorController(scope, repository::loadDraft, repository::saveDraft, repository::publish) }
     val batteryState by battery.state.collectAsStateWithLifecycle()
@@ -57,13 +62,17 @@ internal fun ManagementScreen(state: AccessState, access: AccessViewModel) {
         moreWorkers = { access.refreshWorkers(true) }, moreRuns = access::moreRuns,
         refreshWorkers = { access.refreshAccess(); access.refreshWorkers() }, refreshRuns = access::refreshRuns,
         retry = access::retryManagement, reconnect = access::refreshAccess, clearFeedback = access::clearManagementFeedback, logout = { access.logout(null) },
-        saveWorker = { worker, draft -> access.saveWorker(worker, draft.name, draft.area, draft.employment, draft.active, draft.assigned) }),
-        batteryState, battery)
+        saveWorker = { worker, draft -> access.saveWorker(worker, draft.name, draft.area, draft.employment, draft.active, draft.assignedUids) }),
+        batteryState, battery, preventiveRepository = preventiveRepository, instrumentRepository = instrumentRepository, managementApi = access.container.management)
 }
 
 @Composable
 fun ManagementExperience(state: AccessState, actions: ManagementActions, batteryState: BatteryEditorState = BatteryEditorState(),
-    battery: BatteryEditorActions = BatteryEditorActions.None, update: @Composable () -> Unit = { AppUpdateButton() }) {
+    battery: BatteryEditorActions = BatteryEditorActions.None,
+    update: @Composable () -> Unit = { AppUpdateButton() },
+    preventiveRepository: FirebasePreventiveRepository? = null,
+    instrumentRepository: TrialInstrumentRepository? = null,
+    managementApi: dev.studios.samimine.data.remote.ManagementApi? = null) {
     val session = state.session ?: return
     val profile = session.profile
     if (profile.role == UserRole.WORKER) return
@@ -72,7 +81,9 @@ fun ManagementExperience(state: AccessState, actions: ManagementActions, battery
     var editing by rememberSaveable(profile.uid, state.selectedWorker?.uid) { mutableStateOf(false) }
     var draft by rememberSaveable(profile.uid, state.selectedWorker?.uid, stateSaver = WorkerEditDraft.Saver) { mutableStateOf(WorkerEditDraft.from(state.selectedWorker)) }
     var pendingLeave by remember(profile.uid) { mutableStateOf<(() -> Unit)?>(null) }
-    val dirty = editing && draft != WorkerEditDraft.from(state.selectedWorker) || tab == "batteries" && batteryState.dirty
+    var questionnaireDirty by remember(profile.uid) { mutableStateOf(false) }
+    var questionnaireEpoch by remember(profile.uid) { mutableIntStateOf(0) }
+    val dirty = editing && draft != WorkerEditDraft.from(state.selectedWorker) || tab == "batteries" && batteryState.dirty || tab == "questionnaires" && questionnaireDirty
     val enabled = !state.loading && !session.offline
     fun leave(action: () -> Unit) { if (state.loading || batteryState.busy) return; if (dirty) pendingLeave = action else action() }
     fun back() {
@@ -97,8 +108,11 @@ fun ManagementExperience(state: AccessState, actions: ManagementActions, battery
     val detailState = rememberSaveableStateHolder()
     val historyList = key(state.selectedWorker?.uid) { rememberLazyListState() }
     val title = when {
+        tab == "admin" -> "Administración"
         tab == "account" -> "Mi cuenta"
         tab == "batteries" -> "Baterías"
+        tab == "thresholds" -> "Umbrales preventivos"
+        tab == "questionnaires" -> "Cuestionarios"
         editing -> "Editar perfil y asignación"
         state.detail != null && !admin -> "Resultado de actividad"
         state.selectedWorker != null -> if (admin) "Participación recibida" else "Historial de evaluaciones"
@@ -107,7 +121,11 @@ fun ManagementExperience(state: AccessState, actions: ManagementActions, battery
     }
     Scaffold(containerColor = PageBackground, bottomBar = {
         NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-            val tabs = if (admin) listOf("workers" to "Trabajadores", "batteries" to "Baterías", "account" to "Cuenta") else listOf("workers" to "Trabajadores", "account" to "Cuenta")
+            val tabs = when (profile.role) {
+                UserRole.ADMIN -> listOf("workers" to "Personal", "admin" to "Administrar", "batteries" to "Baterías", "account" to "Cuenta")
+                UserRole.WELLBEING -> listOf("workers" to "Trabajadores", "questionnaires" to "Escalas", "thresholds" to "Umbrales", "account" to "Cuenta")
+                else -> listOf("account" to "Cuenta")
+            }
             tabs.forEach { (id, label) -> NavigationBarItem(selected = tab == id, enabled = !state.loading && !batteryState.busy,
                 onClick = { if (id != tab) leave { editing = false; tab = id } },
                 modifier = Modifier.testTag("management-tab-$id"),
@@ -142,11 +160,19 @@ fun ManagementExperience(state: AccessState, actions: ManagementActions, battery
             state.notice?.let { ManagementMessage(it) }
             when {
                 tab == "account" -> ManagementAccount(profile, !state.loading, { leave(actions.logout) }, update)
+                tab == "thresholds" && profile.role == UserRole.WELLBEING -> preventiveRepository?.let { ThresholdManagement(it, profile.uid, enabled) }
+                    ?: ManagementEmpty("Configuración no disponible", "Vuelve a abrir la sesión para cargar los umbrales de tu organización.")
+                tab == "questionnaires" && profile.role == UserRole.WELLBEING -> key(questionnaireEpoch) {
+                    instrumentRepository?.let { QuestionnaireManagement(it, profile.uid, enabled) { questionnaireDirty = it } }
+                        ?: ManagementEmpty("Cuestionarios no disponibles", "Vuelve a abrir la sesión para cargar los formularios de tu organización.")
+                }
                 session.offline -> Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     ManagementEmpty("Sin conexión", "Conéctate para consultar información o guardar cambios.")
                     if (dirty) Text("Tus cambios sin guardar se conservan en esta pantalla.", color = MutedInk)
                     OutlinedButton(actions.reconnect) { Text("Reintentar conexión") }
                 }
+                tab == "admin" && admin -> managementApi?.let { AdministrationPanel(it, profile, enabled) }
+                    ?: ManagementEmpty("Servicio no disponible", "Vuelve a abrir la sesión.")
                 tab == "batteries" && admin -> {
                     LaunchedEffect(Unit) { battery.loadIfNeeded() }
                     BatteryManagementContent(batteryState, battery, enabled)
@@ -156,16 +182,19 @@ fun ManagementExperience(state: AccessState, actions: ManagementActions, battery
                 state.detail != null && !admin && state.selectedWorker != null -> detailState.SaveableStateProvider("${state.selectedWorker.uid}/${state.detail.id}") {
                     RemoteResultScreen(state.selectedWorker, state.detail, state.detailChunks, enabled, actions.openAttempt)
                 }
-                state.selectedWorker != null -> ManagementHistory(state.selectedWorker, state.runs, admin, enabled, state.loading,
+                state.selectedWorker != null -> Column(Modifier.fillMaxSize()) {
+                    if (!admin && managementApi != null) FollowupPanel(managementApi, state.selectedWorker.uid, enabled)
+                    ManagementHistory(state.selectedWorker, state.runs, admin, enabled, state.loading,
                     state.moreRuns, historyList, actions.openResult, actions.moreRuns, actions.refreshRuns,
                     { draft = WorkerEditDraft.from(state.selectedWorker); editing = true })
+                }
                 else -> ManagementWorkers(state.workers, state.moreWorkers, state.loading, enabled, workerList, actions.selectWorker, actions.moreWorkers)
             }
         }
     }
     pendingLeave?.let { action -> AlertDialog(onDismissRequest = { pendingLeave = null }, title = { Text("¿Descartar los cambios?") },
         text = { Text("Los cambios sin guardar se perderán.") },
-        confirmButton = { TextButton({ draft = WorkerEditDraft.from(state.selectedWorker); battery.discard(); actions.clearFeedback(); pendingLeave = null; action() }) { Text("Descartar y salir") } },
+        confirmButton = { TextButton({ draft = WorkerEditDraft.from(state.selectedWorker); battery.discard(); questionnaireDirty = false; questionnaireEpoch++; actions.clearFeedback(); pendingLeave = null; action() }) { Text("Descartar y salir") } },
         dismissButton = { TextButton({ pendingLeave = null }) { Text("Seguir editando") } }) }
 }
 
@@ -246,7 +275,8 @@ internal fun StatusBadge(status: String) {
     }
 }
 
-internal fun managementDate(millis: Long) = if (millis > 0) DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.forLanguageTag("es-PE")).format(Date(millis)) else "Fecha no disponible"
+internal fun managementDate(millis: Long) = if (millis > 0) DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.forLanguageTag("es-PE"))
+    .apply { timeZone = java.util.TimeZone.getTimeZone("America/Lima") }.format(Date(millis)) else "Fecha no disponible"
 
 @Composable
 private fun ManagementAccount(profile: UserProfile, enabled: Boolean, logout: () -> Unit, update: @Composable () -> Unit) {
@@ -280,14 +310,19 @@ internal fun WorkerProfileEditor(draft: WorkerEditDraft, worker: UserProfile, we
         }
         ReferenceCard {
             Text("Personal de bienestar asignado", style = MaterialTheme.typography.titleMedium)
-            Text(wellbeing.firstOrNull { it.uid == draft.assigned }?.name ?: if (draft.assigned == null) "Sin asignación" else "Asignación actual no disponible", color = MutedInk)
+            Text(if (draft.assignedUids.isEmpty()) "Sin asignación" else draft.assignedUids.joinToString { uid -> wellbeing.firstOrNull { it.uid == uid }?.name ?: uid }, color = MutedInk)
             OutlinedButton({ selecting = true }, enabled = enabled) { Text("Cambiar asignación") }
         }
     }
     if (selecting) AlertDialog(onDismissRequest = { selecting = false }, title = { Text("Asignar bienestar") }, text = {
         LazyColumn(Modifier.heightIn(max = 360.dp)) {
-            item { TextButton({ change(draft.copy(assigned = null)); selecting = false }, modifier = Modifier.fillMaxWidth()) { Text("Sin asignación") } }
-            items(wellbeing, key = { it.uid }) { person -> TextButton({ change(draft.copy(assigned = person.uid)); selecting = false }, modifier = Modifier.fillMaxWidth()) { Text(person.name) } }
+            item { TextButton({ change(draft.copy(assigned = null, assignedUids = emptyList())); selecting = false }, modifier = Modifier.fillMaxWidth()) { Text("Sin asignación") } }
+            items(wellbeing, key = { it.uid }) { person -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(person.uid in draft.assignedUids, { checked ->
+                    val ids = if (checked) (draft.assignedUids + person.uid).distinct() else draft.assignedUids - person.uid
+                    change(draft.copy(assigned = ids.firstOrNull(), assignedUids = ids))
+                }, modifier = Modifier.testTag("assign-${person.uid}").semantics { contentDescription = "Asignar a ${person.name}" }); Text(person.name)
+            } }
         }
-    }, confirmButton = { TextButton({ selecting = false }) { Text("Cancelar") } })
+    }, confirmButton = { TextButton({ selecting = false }) { Text("Listo") } })
 }

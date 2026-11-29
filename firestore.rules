@@ -9,9 +9,12 @@ service cloud.firestore {
     function sameOrganization(uid) { return active() && user(uid).organizationId == actor().organizationId; }
     function administrator() { return active() && actor().role == 'ADMIN'; }
     function owner(uid) { return active() && request.auth.uid == uid && actor().role == 'WORKER'; }
+    // users.wellbeingUids is the authoritative list. Explicit [] never falls back to legacy.
+    // Accounts, followups and audit are server-managed; Android may only watch assignment metadata.
     function assigned(uid) {
       return active() && actor().role == 'WELLBEING' && user(uid).role == 'WORKER'
-        && user(uid).active == true && user(uid).wellbeingUid == request.auth.uid
+        && user(uid).active == true && (('wellbeingUids' in user(uid) && request.auth.uid in user(uid).wellbeingUids) ||
+          (!('wellbeingUids' in user(uid)) && user(uid).wellbeingUid == request.auth.uid))
         && user(uid).organizationId == actor().organizationId;
     }
     function validText(value, min, max) { return value is string && value.size() >= min && value.size() <= max; }
@@ -57,18 +60,13 @@ service cloud.firestore {
     match /users/{uid} {
       allow get: if signedIn() && (request.auth.uid == uid ||
         (sameOrganization(uid) && (administrator() || assigned(uid))));
-      allow list: if request.query.limit <= 50 && active() && resource.data.organizationId == actor().organizationId
-        && ((administrator() && resource.data.role in ['WORKER', 'WELLBEING']) ||
-          (actor().role == 'WELLBEING' && resource.data.role == 'WORKER' && resource.data.active == true && resource.data.wellbeingUid == request.auth.uid));
-      allow create, delete: if false;
-      allow update: if administrator() && sameOrganization(uid) && uid != request.auth.uid
-        && resource.data.role == 'WORKER' && validUser(request.resource.data, uid)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'area', 'employment', 'active', 'wellbeingUid'])
-        && validAssignment(request.resource.data);
+      // Lists and account mutations pass through the audited management service.
+      allow list, create, update, delete: if false;
+      match /followups/{entry} { allow read, write: if false; }
 
       match /results/{runId} {
-        allow get: if owner(uid) || (assigned(uid) && resource.data.complete == true);
-        allow list: if request.query.limit <= 25 && (owner(uid) || (assigned(uid) && resource.data.complete == true));
+        allow get: if owner(uid);
+        allow list: if request.query.limit <= 25 && owner(uid);
         allow create: if owner(uid) && validResult(request.resource.data, uid) && request.resource.data.complete == false;
         allow update: if owner(uid) && validResult(request.resource.data, uid)
           && (request.resource.data == resource.data || (resource.data.complete == false && request.resource.data.complete == true
@@ -77,8 +75,8 @@ service cloud.firestore {
         allow delete: if false;
         match /chunks/{chunkId} {
           function result() { return get(/databases/$(database)/documents/users/$(uid)/results/$(runId)).data; }
-          allow get: if owner(uid) || (assigned(uid) && result().complete == true);
-          allow list: if request.query.limit <= 100 && (owner(uid) || (assigned(uid) && result().complete == true));
+          allow get: if owner(uid);
+          allow list: if request.query.limit <= 100 && owner(uid);
           allow create: if owner(uid) && result().complete == false && validChunk(request.resource.data, chunkId, result().chunkCount);
           allow update: if owner(uid) && validChunk(request.resource.data, chunkId, result().chunkCount) && request.resource.data == resource.data;
           allow delete: if false;
@@ -86,11 +84,12 @@ service cloud.firestore {
       }
       match /tracking/{runId} {
         function resultAfter() { return getAfter(/databases/$(database)/documents/users/$(uid)/results/$(runId)).data; }
-        allow get: if owner(uid) || (administrator() && sameOrganization(uid));
-        allow list: if request.query.limit <= 25 && (owner(uid) || (administrator() && sameOrganization(uid)));
+        allow get: if owner(uid);
+        allow list: if request.query.limit <= 25 && owner(uid);
         allow create: if owner(uid) && validTracking(request.resource.data, uid, resultAfter());
         allow update, delete: if false;
       }
+      match /alerts/{runId} { allow read, write: if false; }
     }
     // Organization-scoped battery configuration. Catalog approvals are provisioned externally,
     // never by the administration screen. Published versions cannot be rewritten or deleted.
@@ -111,7 +110,8 @@ service cloud.firestore {
     }
     function protocolAllowed(data, id) {
       let known = {'PVT': 'demo-pvt-v1', 'FLANKER': 'demo-flanker-v2', 'GO_NO_GO': 'demo-gonogo-v2',
-        'VISUAL_SEARCH': 'demo-visual-search-v1', 'DSST': 'experimental-dsst-v1', 'N_BACK': 'experimental-1back-v1'};
+        'VISUAL_SEARCH': 'demo-visual-search-v1', 'DSST': 'experimental-dsst-v1', 'N_BACK': 'experimental-1back-v1',
+        'KSS': 'trial-kss-v1', 'CHALDER': 'trial-chalder-v1'};
       return !(id in data.modules) || (id in known ? data.protocols[id] == known[id] :
         exists(/databases/$(database)/documents/instrument_catalog/$(id))
         && get(/databases/$(database)/documents/instrument_catalog/$(id)).data.approved == true
@@ -120,6 +120,31 @@ service cloud.firestore {
     function currentBatteryVersion(org) {
       return exists(/databases/$(database)/documents/organizations/$(org)/batterySettings/active)
         ? get(/databases/$(database)/documents/organizations/$(org)/batterySettings/active).data.version : 0;
+    }
+    function currentThresholdVersion(org) {
+      return exists(/databases/$(database)/documents/organizations/$(org)/thresholdSettings/active)
+        ? get(/databases/$(database)/documents/organizations/$(org)/thresholdSettings/active).data.version : 0;
+    }
+    // Trial questionnaire configuration has no participant data. Content JSON is bounded here
+    // and structurally validated by the Android client; it never grants clinical approval.
+    function currentQuestionnaireRevision(org) {
+      return exists(/databases/$(database)/documents/organizations/$(org)/questionnaireSettings/active)
+        ? get(/databases/$(database)/documents/organizations/$(org)/questionnaireSettings/active).data.revision : 0;
+    }
+    function questionnaireEditor(org) { return organizationReader(org) && actor().role == 'WELLBEING'; }
+    function validQuestionnaireRevision(data, org, revision) {
+      return data.keys().hasAll(['revision', 'organizationId', 'editorUid', 'publishedAt', 'trial', 'definitionJson'])
+        && data.keys().hasOnly(['revision', 'organizationId', 'editorUid', 'publishedAt', 'trial', 'definitionJson'])
+        && data.organizationId == org && data.editorUid == request.auth.uid && data.trial == true
+        && data.revision is int && data.revision > 0 && revision == string(data.revision)
+        && data.revision == currentQuestionnaireRevision(org) + 1
+        && data.publishedAt is timestamp && data.publishedAt == request.time
+        && validText(data.definitionJson, 2, 100000);
+    }
+    function validQuestionnairePointer(data, org) {
+      return data.keys().hasAll(['revision']) && data.keys().hasOnly(['revision'])
+        && data.revision is int && data.revision == currentQuestionnaireRevision(org) + 1
+        && getAfter(/databases/$(database)/documents/organizations/$(org)/questionnaireVersions/$(string(data.revision))).data.editorUid == request.auth.uid;
     }
     function validPublished(data, org, version) {
       return data.keys().hasAll(['id', 'name', 'version', 'organizationId', 'modules', 'protocols', 'schemaVersion'])
@@ -132,29 +157,46 @@ service cloud.firestore {
         && protocolAllowed(data, 'KSS') && protocolAllowed(data, 'BORG') && protocolAllowed(data, 'CHALDER');
     }
     match /organizations/{org} {
-      match /batteryDrafts/{id} {
-        allow get: if configurationAdmin(org) && id == 'default';
-        allow create: if configurationAdmin(org) && id == 'default' && validDraft(request.resource.data) && request.resource.data.revision == 1;
-        allow update: if configurationAdmin(org) && id == 'default' && validDraft(request.resource.data)
-          && request.resource.data.revision == resource.data.revision + 1;
-        allow delete, list: if false;
+      match /questionnaireSettings/{id} {
+        allow get: if id == 'active' && organizationReader(org);
+        allow create, update: if id == 'active' && questionnaireEditor(org) && validQuestionnairePointer(request.resource.data, org);
+        allow list, delete: if false;
       }
+      match /questionnaireVersions/{revision} {
+        allow get: if organizationReader(org);
+        allow create: if questionnaireEditor(org) && validQuestionnaireRevision(request.resource.data, org, revision)
+          && getAfter(/databases/$(database)/documents/organizations/$(org)/questionnaireSettings/active).data.revision == request.resource.data.revision;
+        allow update, delete, list: if false;
+      }
+      match /thresholdSettings/{id} {
+        allow get: if id == 'active' && active() && actor().organizationId == org && actor().role in ['WELLBEING', 'ADMIN'];
+        allow create, update: if id == 'active' && active() && actor().organizationId == org && actor().role == 'WELLBEING'
+          && request.resource.data.keys().hasOnly(['version']) && request.resource.data.version is int
+          && request.resource.data.version == currentThresholdVersion(org) + 1
+          && existsAfter(/databases/$(database)/documents/organizations/$(org)/thresholdVersions/$(string(request.resource.data.version)))
+          && getAfter(/databases/$(database)/documents/organizations/$(org)/thresholdVersions/$(string(request.resource.data.version))).data.editorUid == request.auth.uid;
+        allow list, delete: if false;
+      }
+      match /thresholdVersions/{version} {
+        allow get: if active() && actor().organizationId == org && actor().role in ['WELLBEING', 'ADMIN'];
+        allow create: if active() && actor().organizationId == org && actor().role == 'WELLBEING'
+          && request.resource.data.keys().hasAll(['organizationId', 'version', 'editorUid', 'updatedAtMillis', 'rules'])
+          && request.resource.data.keys().hasOnly(['organizationId', 'version', 'editorUid', 'updatedAtMillis', 'rules'])
+          && request.resource.data.organizationId == org && request.resource.data.editorUid == request.auth.uid
+          && request.resource.data.version is int && request.resource.data.version > 0
+          && version == string(request.resource.data.version) && request.resource.data.updatedAtMillis is int
+          && request.resource.data.version == currentThresholdVersion(org) + 1
+          && request.resource.data.rules is list && request.resource.data.rules.size() <= 30;
+        allow update, delete, list: if false;
+      }
+      match /batteryDrafts/{id} { allow read, write: if false; }
       match /batteryVersions/{version} {
         allow get: if organizationReader(org);
-        allow create: if configurationAdmin(org) && validPublished(request.resource.data, org, version)
-          && request.resource.data.version == currentBatteryVersion(org) + 1
-          && getAfter(/databases/$(database)/documents/organizations/$(org)/batterySettings/active).data.version == request.resource.data.version
-          && request.resource.data.modules == getAfter(/databases/$(database)/documents/organizations/$(org)/batteryDrafts/default).data.modules
-          && request.resource.data.name == getAfter(/databases/$(database)/documents/organizations/$(org)/batteryDrafts/default).data.name;
-        allow update, delete, list: if false;
+        allow list, create, update, delete: if false;
       }
       match /batterySettings/{id} {
         allow get: if organizationReader(org) && id == 'active';
-        allow create, update: if configurationAdmin(org) && id == 'active'
-          && request.resource.data.keys().hasAll(['version']) && request.resource.data.keys().hasOnly(['version'])
-          && request.resource.data.version is int && request.resource.data.version == currentBatteryVersion(org) + 1
-          && existsAfter(/databases/$(database)/documents/organizations/$(org)/batteryVersions/$(string(request.resource.data.version)));
-        allow delete, list: if false;
+        allow list, create, update, delete: if false;
       }
     }
     match /{document=**} { allow read, write: if false; }

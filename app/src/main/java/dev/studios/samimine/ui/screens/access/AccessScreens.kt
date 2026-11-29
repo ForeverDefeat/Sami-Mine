@@ -102,6 +102,8 @@ private fun WorkerExperience(access: AccessViewModel, session: UserSession, stat
             override fun <T : ViewModel> create(modelClass: Class<T>): T = SamiMineViewModel(repository,
                 EvaluationUseCases(repository), access.container.clock, repository,
                 organizationId = session.profile.organizationId,
+                instrumentLoader = { dev.studios.samimine.data.remote.FirebaseInstrumentRepository(access.container.firestore,
+                    session.profile.organizationId).workerDefinitions(database, offline) },
                 batteryConfigLoader = { dev.studios.samimine.data.remote.FirebaseBatteryConfigurationRepository(access.container.firestore,
                     session.profile.organizationId).workerDefinition(database, offline) }) as T
         })[SamiMineViewModel::class.java]

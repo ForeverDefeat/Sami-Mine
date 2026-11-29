@@ -86,7 +86,11 @@ internal fun ExerciseCharacter(visual: ExerciseVisual, session: ExerciseSession?
     val wave = ((sin(phase * 1.4f) + 1f) / 2f)
     val tense = visual in setOf(ExerciseVisual.HANDS_TENSE, ExerciseVisual.ARMS_TENSE, ExerciseVisual.SHOULDERS_TENSE, ExerciseVisual.LEGS_TENSE)
     // Tension is introduced gently once, then held until the rest step.
-    val effort = if (tense) (phase / 1.5f).coerceIn(0f, 1f) else 0f
+    val effort = if (tense) {
+        // Catalog previews demonstrate the movement repeatedly; timed sessions hold the pose.
+        if (compact && motion) wave else (phase / 1.5f).coerceIn(0f, 1f)
+    } else 0f
+    val breath = if (motion) sin(phase * 1.4f) else 0f
     Column(Modifier.fillMaxWidth()) {
         Canvas(Modifier.fillMaxWidth().height(if (compact) 132.dp else 232.dp)
             .testTag(if (compact) "exercise-preview" else "exercise-character")
@@ -108,20 +112,25 @@ internal fun ExerciseCharacter(visual: ExerciseVisual, session: ExerciseSession?
                 line(Offset(111f, 177f), Offset(207f, 177f), colors.outline, 9f)
                 line(Offset(119f, 180f), Offset(112f, 227f), colors.outline, 7f)
                 line(Offset(198f, 180f), Offset(207f, 227f), colors.outline, 7f)
-                val shoulderY = 105f - if (visual == ExerciseVisual.SHOULDERS_TENSE) 5f * effort else 0f
+                val shoulderY = 105f - breath * 1.4f - if (visual == ExerciseVisual.SHOULDERS_TENSE) 8f * effort else 0f
                 line(Offset(145f, 158f), Offset(136f, 189f), trousers, 24f)
                 line(Offset(175f, 158f), Offset(184f, 189f), trousers, 24f)
                 line(Offset(136f, 189f), Offset(136f, 220f), trousers, 18f)
                 line(Offset(184f, 189f), Offset(184f, 220f), trousers, 18f)
                 line(Offset(136f, 223f), Offset(119f, 223f), hair, 12f)
                 line(Offset(184f, 223f), Offset(201f, 223f), hair, 12f)
-                drawRoundRect(shirt, Offset(133f, shoulderY - 8), Size(54f, 68f + (105f - shoulderY)), androidx.compose.ui.geometry.CornerRadius(20f))
+                val chest = if (visual == ExerciseVisual.BREATHING) breath * 1.8f else breath * .5f
+                drawRoundRect(shirt, Offset(133f - chest, shoulderY - 8), Size(54f + chest * 2, 68f + (105f - shoulderY)), androidx.compose.ui.geometry.CornerRadius(20f))
                 line(Offset(160f, 81f), Offset(160f, 98f), skin, 15f)
                 drawOval(hair, Offset(138f, 37f), Size(44f, 52f))
                 drawOval(skin, Offset(140f, 46f), Size(40f, 43f))
                 drawArc(hair, 190f, 160f, true, Offset(136f, 35f), Size(48f, 35f))
-                val gaze = if (visual == ExerciseVisual.LOOK_AROUND) sin(phase * .7f) * 2 else 0f
-                drawCircle(hair, 2f, Offset(151f + gaze, 65f)); drawCircle(hair, 2f, Offset(169f + gaze, 65f))
+                val gaze = if (visual == ExerciseVisual.LOOK_AROUND || visual == ExerciseVisual.LISTENING) sin(phase * .7f) * 2 else 0f
+                val blink = motion && phase % 5.3f > 5.12f
+                for (eyeX in listOf(151f, 169f)) {
+                    if (blink) line(Offset(eyeX - 2f + gaze, 65f), Offset(eyeX + 2f + gaze, 65f), hair, 2f)
+                    else drawCircle(hair, 2f, Offset(eyeX + gaze, 65f))
+                }
                 drawArc(hair, 15f, 150f, false, Offset(154f, 71f), Size(12f, 7f), style = Stroke(1.5f))
                 val flex = if (visual == ExerciseVisual.ARMS_TENSE) 25f * effort else 0f
                 val closing = if (visual == ExerciseVisual.CLOSING) wave * 4f else 0f

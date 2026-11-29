@@ -20,7 +20,7 @@ class BatteryPersistenceTest {
     private val name = "battery-${UUID.randomUUID()}.db"
     @Before fun setup() { open() }
     private fun open() {
-        database = Room.databaseBuilder(context, SamiMineDatabase::class.java, name).addMigrations(SamiMineDatabase.MIGRATION_3_4, SamiMineDatabase.MIGRATION_4_5, SamiMineDatabase.MIGRATION_5_6).build()
+        database = Room.databaseBuilder(context, SamiMineDatabase::class.java, name).addMigrations(SamiMineDatabase.MIGRATION_3_4, SamiMineDatabase.MIGRATION_4_5, SamiMineDatabase.MIGRATION_5_6, SamiMineDatabase.MIGRATION_6_7).build()
         repository = RoomEvaluationRepository(database)
     }
     @After fun cleanup() { database.close(); context.deleteDatabase(name) }
@@ -68,6 +68,39 @@ class BatteryPersistenceTest {
         assertNull(repository.getAssessment(parent.id, "b"))
         assertTrue(repository.observeAssessments("b").first().isEmpty())
         assertEquals(1, repository.observeSelfReports("a").first().size)
+    }
+
+    @Test fun questionnaireSnapshotSurvivesReopeningAndIsScopedToOwner() = runBlocking {
+        val form = TrialInstruments.definitions.last()
+        val report = SelfReport("trial-chalder", "a", Shift.DAY, null, InstrumentId.CHALDER, form.version, form.language,
+            123, form.questions.associate { it.id to 2 }, false, null, null, definitionSnapshot = form)
+        repository.saveSelfReport(report)
+        database.close(); open()
+        val restored = repository.getSelfReport(report.id, "a")!!
+        assertEquals(report, restored)
+        assertNull(restored.total)
+        assertEquals(14, restored.definitionSnapshot!!.questions.size)
+        assertNull(repository.getSelfReport(report.id, "b"))
+    }
+
+    @Test fun versionSixMigrationRetainsHistoricalReportsWithoutInventingSnapshot() = runBlocking {
+        database.close()
+        val legacy = SQLiteDatabase.openOrCreateDatabase(context.getDatabasePath(name), null)
+        val schema = InstrumentationRegistry.getInstrumentation().context.assets.open("dev.studios.samimine.data.local.database.SamiMineDatabase/6.json").bufferedReader().use { JSONObject(it.readText()).getJSONObject("database") }
+        val entities = schema.getJSONArray("entities")
+        for (i in 0 until entities.length()) {
+            val entity = entities.getJSONObject(i)
+            fun sql(value: String) = value.replace("\${TABLE_NAME}", entity.getString("tableName"))
+            legacy.execSQL(sql(entity.getString("createSql")))
+            val indices = entity.optJSONArray("indices") ?: org.json.JSONArray()
+            for (j in 0 until indices.length()) legacy.execSQL(sql(indices.getJSONObject(j).getString("createSql")))
+        }
+        legacy.execSQL("INSERT INTO self_reports VALUES ('old-report','a','DAY',NULL,'KSS','old-v1','es-PE',123,'{\"q\":3}',0,NULL,NULL,NULL,'ORDINAL_ONLY')")
+        legacy.version = 6; legacy.close(); open()
+        val restored = repository.getSelfReport("old-report", "a")!!
+        assertEquals(3, restored.answers["q"])
+        assertEquals("old-v1", restored.instrumentVersion)
+        assertNull(restored.definitionSnapshot)
     }
 
     @Test fun associationCannotCompleteBeforeFullMinuteOrAcceptLateResponses() = runBlocking {

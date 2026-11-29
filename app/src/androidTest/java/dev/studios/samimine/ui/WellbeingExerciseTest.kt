@@ -21,6 +21,18 @@ import org.junit.Test
 class WellbeingExerciseTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun musclePreviewKeepsMovingAfterInitialPose() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            SamiMineTheme { ExerciseCharacter(ExerciseVisual.SHOULDERS_TENSE, compact = true) }
+        }
+        compose.mainClock.advanceTimeBy(2500)
+        val first = compose.onNodeWithTag("exercise-preview").captureToImage().asAndroidBitmap()
+        compose.mainClock.advanceTimeBy(1200)
+        val later = compose.onNodeWithTag("exercise-preview").captureToImage().asAndroidBitmap()
+        assertFalse("La vista previa debe seguir animada después de adoptar la postura", first.sameAs(later))
+    }
+
     @Test fun characterFollowsSessionTimeAndFreezesWhilePaused() {
         var time = 0L
         val session = ExerciseSession(WellbeingExercises.all.first()) { time }.also { it.startOrResume() }
@@ -93,7 +105,7 @@ class WellbeingExerciseTest {
         compose.runOnIdle { assertEquals(2, session.stepIndex); assertEquals(ExerciseSessionStatus.PAUSED, session.status) }
         compose.onNodeWithText("Continuar").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(300)
-        compose.runOnIdle { time += 300_000 }
+        compose.runOnIdle { time += session.exercise.durationSeconds * 1_000L }
         compose.mainClock.advanceTimeBy(1_000)
         compose.onNodeWithText("Has terminado la guía").assertExists()
         compose.onNodeWithText("Volver a las guías").assertExists()
@@ -111,12 +123,12 @@ class WellbeingExerciseTest {
         WellbeingExercises.all.forEach { exercise ->
             compose.runOnIdle { session = ExerciseSession(exercise) { time }.also { it.startOrResume() } }
             compose.mainClock.advanceTimeBy(300)
-            compose.runOnIdle { time += 300_000 }
+            compose.runOnIdle { time += exercise.durationSeconds * 1_000L }
             compose.mainClock.advanceTimeBy(1_000)
             compose.onNodeWithText("Has terminado la guía").assertExists()
             compose.onNodeWithText("Repetir guía").performScrollTo().performClick()
             compose.mainClock.advanceTimeBy(300)
-            compose.runOnIdle { assertEquals(300, session.totalRemainingSeconds) }
+            compose.runOnIdle { assertEquals(exercise.durationSeconds, session.totalRemainingSeconds) }
         }
     }
 }

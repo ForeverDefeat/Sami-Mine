@@ -20,6 +20,25 @@ class ManagementScreensTest {
     private val result = RemoteRun("PVT_r", "PVT", "COMPLETED", 1792792800000, """{"shift":"DAY","metrics":{"responses":3,"medianReactionMillis":222},"configuration":{"version":"demo-pvt-v1"}}""", "Prueba de reacción")
     private fun scrollTo(text: String) { compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(text)) }
 
+    @Test fun multipleAssignmentEditorRemovesOnlyTheUncheckedResponsible() {
+        val selected = worker.copy(wellbeingUid = null, wellbeingUids = listOf("well", "well2"))
+        val caregivers = listOf(
+            UserProfile("well", "Ana", "demo", UserRole.WELLBEING, true),
+            UserProfile("well2", "Luis", "demo", UserRole.WELLBEING, true))
+        var saved: WorkerEditDraft? = null
+        compose.setContent { SamiMineTheme {
+            ManagementExperience(AccessState(session(UserRole.ADMIN), loading = false, selectedWorker = selected, wellbeing = caregivers),
+                ManagementActions(saveWorker = { _, draft -> saved = draft }), update = {})
+        } }
+        compose.onNodeWithText("Editar perfil y asignación").performScrollTo().performClick()
+        compose.onNodeWithText("Cambiar asignación").performScrollTo().performClick()
+        compose.onNodeWithTag("assign-well").assertIsOn().performClick()
+        compose.onNodeWithTag("assign-well2").assertIsOn()
+        compose.onNodeWithText("Listo").performClick()
+        compose.onNodeWithText("Guardar cambios").performClick()
+        compose.runOnIdle { assertEquals(listOf("well2"), saved?.assignedUids) }
+    }
+
     @Test fun administratorNeverRendersMetricsOrResponseActions() {
         compose.setContent { SamiMineTheme { ManagementExperience(AccessState(session(UserRole.ADMIN), loading = false, selectedWorker = worker, runs = listOf(result)), ManagementActions(), update = {}) } }
         scrollTo("Prueba de reacción")
@@ -33,11 +52,11 @@ class ManagementScreensTest {
             detailChunks = listOf("[{\"index\":1,\"actualResponse\":\"LEFT\",\"outcomeCode\":\"HIT\"}]")), ManagementActions(), update = {}) } }
         compose.onNodeWithTag("management-tab-batteries").assertDoesNotExist()
         compose.onNodeWithText("Editar perfil y asignación").assertDoesNotExist()
-        scrollTo("Respuestas registradas")
+        scrollTo("Respuestas registradas (1)")
         compose.onNodeWithText("Registro 1").assertDoesNotExist()
-        compose.onNodeWithText("Respuestas registradas").performClick()
+        compose.onNodeWithText("Respuestas registradas (1)").performClick()
         scrollTo("Registro 1")
-        compose.onNodeWithText("Respuesta registrada: Izquierda").assertExists()
+        compose.onNodeWithText("Respuesta: Izquierda").assertExists()
         scrollTo("Datos técnicos")
         compose.onNodeWithText("Datos técnicos").performClick()
         scrollTo("Versión: demo-pvt-v1")
@@ -116,7 +135,7 @@ class ManagementScreensTest {
         compose.onNodeWithText("Publicar nueva versión").performClick()
         compose.onNodeWithText("Publicar", substring = false).performClick()
         assertEquals(1, publications)
-        compose.runOnIdle { val blocked = saved.copy(modules = listOf("KSS")); batteryState = BatteryEditorState(blocked, blocked) }
+        compose.runOnIdle { val blocked = saved.copy(modules = listOf("BORG")); batteryState = BatteryEditorState(blocked, blocked) }
         scrollTo("Publicar nueva versión")
         compose.onNodeWithText("Publicar nueva versión").assertIsNotEnabled()
     }

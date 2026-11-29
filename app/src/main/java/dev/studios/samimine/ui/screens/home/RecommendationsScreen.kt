@@ -2,6 +2,14 @@ package dev.studios.samimine.ui.screens.home
 
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -31,14 +39,23 @@ fun RecommendationsScreen() {
     }
     val exercise = selected
     val active = session
-    when {
-        exercise == null -> ExerciseCatalog { selected = it }
-        active != null -> ExerciseSessionView(active, onExit = ::catalog, onRepeat = {
+    val page = when {
+        exercise == null -> "catalog"
+        active != null -> "session-${exercise.id}"
+        else -> "detail-${exercise.id}"
+    }
+    AnimatedContent(targetState = page, transitionSpec = {
+        fadeIn(tween(260)) togetherWith fadeOut(tween(180))
+    }, label = "recommendation-page") { target ->
+      when {
+        target == "catalog" -> ExerciseCatalog { selected = it }
+        target.startsWith("session-") && active != null && exercise != null -> ExerciseSessionView(active, onExit = ::catalog, onRepeat = {
             session = ExerciseSession(exercise, SystemClock::elapsedRealtime).also { it.startOrResume() }
         })
-        else -> ExerciseDetail(exercise, onBack = ::catalog, onStart = {
+        exercise != null -> ExerciseDetail(exercise, onBack = ::catalog, onStart = {
             session = ExerciseSession(exercise, SystemClock::elapsedRealtime).also { it.startOrResume() }
         })
+      }
     }
 }
 
@@ -56,7 +73,7 @@ private fun ExerciseCatalog(open: (WellbeingExercise) -> Unit) {
     GuidancePage("catalog") {
         Text("Recomendaciones", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
         Text("Una pausa para ti", style = MaterialTheme.typography.titleLarge)
-        Text("Elige una guía de 5 minutos para tu pausa. Puedes detenerla cuando quieras.", style = MaterialTheme.typography.bodyLarge)
+        Text("Elige una guía de hasta 3 minutos. Sigue cada indicación a tu ritmo y detente cuando quieras.", style = MaterialTheme.typography.bodyLarge)
         Text(WellbeingExercises.SAFE_PLACE, style = MaterialTheme.typography.bodyMedium)
         WellbeingExercises.all.forEachIndexed { index, exercise ->
             ReferenceCard {
@@ -65,7 +82,7 @@ private fun ExerciseCatalog(open: (WellbeingExercise) -> Unit) {
                     "muscle-relaxation" -> ExerciseVisual.SHOULDERS_TENSE
                     else -> ExerciseVisual.LISTENING
                 }, compact = true)
-                Text("0${index + 1} · 5 MINUTOS", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text("0${index + 1} · ${exercise.durationSeconds / 60} MIN", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 Text(exercise.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
                 Text(exercise.purpose, style = MaterialTheme.typography.bodyLarge)
                 Button(onClick = { open(exercise) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("exercise-${exercise.id}")) {
@@ -80,10 +97,12 @@ private fun ExerciseCatalog(open: (WellbeingExercise) -> Unit) {
         OutlinedButton(onClick = { evaluationTips = !evaluationTips }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text(if (evaluationTips) "Ocultar consejos para tu evaluación" else "Consejos para tu evaluación")
         }
-        if (evaluationTips) {
+        AnimatedVisibility(visible = evaluationTips) {
+          Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
             GuidanceCard("Antes de las pruebas", "Realiza las actividades en el momento indicado para tu evaluación. Lee las instrucciones y busca un lugar que te permita responder sin interrupciones.")
             GuidanceCard("Durante la evaluación", "Sigue las instrucciones de cada actividad. Si necesitas descansar, puedes pausar la evaluación.")
             GuidanceCard("Después de las pruebas", "Consulta tu historial y el estado de envío. Comparte tus dudas con el personal de Salud Ocupacional.")
+          }
         }
     }
 }
@@ -93,7 +112,12 @@ private fun ExerciseDetail(exercise: WellbeingExercise, onBack: () -> Unit, onSt
     GuidancePage("detail-${exercise.id}") {
         TextButton(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) { Text("Volver a las guías") }
         Text(exercise.title, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
-        Text("5 minutos · A tu ritmo", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        Text("${exercise.durationSeconds / 60} minutos · A tu ritmo", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        ExerciseCharacter(visual = when (exercise.id) {
+            "gentle-breathing" -> ExerciseVisual.BREATHING
+            "muscle-relaxation" -> ExerciseVisual.SHOULDERS_TENSE
+            else -> ExerciseVisual.LISTENING
+        }, compact = true)
         Text(exercise.purpose, style = MaterialTheme.typography.bodyLarge)
         GuidanceCard("Antes de comenzar", exercise.preparation)
         Text(WellbeingExercises.SAFE_PLACE)
@@ -137,13 +161,33 @@ internal fun ExerciseSessionView(session: ExerciseSession, onExit: () -> Unit, o
     }
     GuidancePage("session-${session.exercise.id}") {
         Text(session.exercise.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
-        Text(if (status == ExerciseSessionStatus.PAUSED) "En pausa · Continúa cuando estés listo" else "Paso ${session.stepIndex + 1} de ${session.exercise.steps.size}",
-            style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("exercise-status"))
-        LinearProgressIndicator(progress = { session.progress }, modifier = Modifier.fillMaxWidth().height(8.dp))
+        AnimatedContent(
+            targetState = status to session.stepIndex,
+            transitionSpec = {
+                (fadeIn(tween(240)) + androidx.compose.animation.slideInVertically { it / 5 }) togetherWith
+                    (fadeOut(tween(160)) + androidx.compose.animation.slideOutVertically { -it / 6 })
+            },
+            label = "exercise-step") { (currentStatus, stepIndex) ->
+            Text(if (currentStatus == ExerciseSessionStatus.PAUSED) "En pausa · Continúa cuando estés listo"
+                else "Paso ${stepIndex + 1} de ${session.exercise.steps.size} · ${session.exercise.steps[stepIndex].seconds} s",
+                style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("exercise-status"))
+        }
+        val animatedProgress by animateFloatAsState(session.progress, animationSpec = tween(220, easing = FastOutSlowInEasing), label = "exercise-progress")
+        LinearProgressIndicator(progress = { animatedProgress }, modifier = Modifier.fillMaxWidth().height(8.dp))
         ReferenceCard {
             ExerciseCharacter(visual = session.step.visual, session = session)
-            Text(session.step.title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
-            Text(session.step.instruction, style = MaterialTheme.typography.bodyLarge)
+            AnimatedContent(
+                targetState = session.step.title to session.step.instruction,
+                transitionSpec = {
+                    (fadeIn(tween(260)) + androidx.compose.animation.slideInVertically { it / 8 }) togetherWith
+                        (fadeOut(tween(180)) + androidx.compose.animation.slideOutVertically { -it / 8 })
+                },
+                label = "exercise-instruction") { (title, instruction) ->
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
+                    Text(instruction, style = MaterialTheme.typography.bodyLarge)
+                }
+            }
             Text(String.format(Locale.ROOT, "%d:%02d", session.totalRemainingSeconds / 60, session.totalRemainingSeconds % 60),
                 style = MaterialTheme.typography.displaySmall, modifier = Modifier.testTag("exercise-time"))
             Text("Tiempo restante", style = MaterialTheme.typography.bodySmall)

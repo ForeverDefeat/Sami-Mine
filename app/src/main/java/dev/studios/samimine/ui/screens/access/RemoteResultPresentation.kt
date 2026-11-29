@@ -17,7 +17,8 @@ private val labels = mapOf(
     "stimulusCode" to "Estímulo", "expectedResponse" to "Respuesta esperada", "actualResponse" to "Respuesta registrada", "outcomeCode" to "Resultado",
     "reactionTimeMillis" to "Reacción (ms)", "onsetUptimeMillis" to "Inicio del estímulo (ms monotónicos)", "responseUptimeMillis" to "Respuesta (ms monotónicos)",
     "interTrialDelayMillis" to "Intervalo (ms)", "interruptionReason" to "Motivo de interrupción", "reason" to "Motivo",
-    "question" to "Pregunta", "answer" to "Respuesta", "instrumentId" to "Cuestionario", "instrumentVersion" to "Versión del cuestionario",
+    "question" to "Pregunta", "answer" to "Respuesta", "answerLabel" to "Opción elegida", "trial" to "Versión de prueba",
+    "recallPeriod" to "Período de referencia", "sourceReference" to "Fuente", "displayName" to "Título", "definitionSnapshot" to "Formulario utilizado", "instrumentId" to "Cuestionario", "instrumentVersion" to "Versión del cuestionario",
     "language" to "Idioma", "omitted" to "Omitido", "total" to "Total", "scoringMethod" to "Método de puntuación", "context" to "Contexto", "moment" to "Momento",
     "attempts" to "Intentos", "minWaitMillis" to "Espera mínima (ms)", "maxWaitMillis" to "Espera máxima (ms)", "responseWindowMillis" to "Ventana de respuesta (ms)",
     "medianReactionMs" to "Mediana (ms)", "meanReactionMs" to "Tiempo medio (ms)", "correct" to "Aciertos", "errors" to "Errores", "validTrials" to "Ensayos válidos",
@@ -54,6 +55,38 @@ private fun displayValue(value: String) = when (value) {
     "NO_GO_CORRECT_REJECTION" -> "Inhibición correcta"; "CORRECT_REJECTION" -> "Diferencia identificada"
     "NO_GO_COMMISSION" -> "Toque ante el cuadrado"; "FALSE_ALARM" -> "Falsa coincidencia"; "MISS" -> "Coincidencia no identificada"
     else -> statusLabel(value)
+}
+
+@Composable
+internal fun AnswerResultView(json: String) {
+    val record = remember(json) { runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull() }
+    if (record == null) {
+        Text("Registro no disponible")
+        return
+    }
+    var expanded by remember(json) { mutableStateOf(false) }
+    fun field(key: String): String? = runCatching { record.get(key)?.takeUnless { it.isJsonNull }?.asString }.getOrNull()
+    val outcome = field("outcomeCode") ?: field("outcome")
+    outcome?.let {
+        Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small) {
+            Text(displayValue(it), Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge)
+        }
+    }
+    if (field("isPractice") == "true") Text("Ensayo de práctica", style = MaterialTheme.typography.labelMedium)
+    val response = field("actualResponse") ?: field("answer")
+    field("question")?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
+    field("answerLabel")?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
+    response?.let { Text("Respuesta: ${displayValue(it)}", style = MaterialTheme.typography.bodyLarge) }
+    field("expectedResponse")?.let { Text("Esperada: ${displayValue(it)}", style = MaterialTheme.typography.bodyMedium) }
+    val millis = field("reactionTimeMillis")?.toDoubleOrNull()
+        ?: field("reactionNanos")?.toDoubleOrNull()?.div(1_000_000)
+    millis?.takeIf { it.isFinite() && it >= 0 }?.let {
+        Text("Tiempo de respuesta: ${java.text.NumberFormat.getNumberInstance(java.util.Locale.forLanguageTag("es-PE")).format(it)} ms",
+            style = MaterialTheme.typography.titleMedium)
+    }
+    if (response == null && outcome == null) SummaryView(json)
+    TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Ocultar registro completo" else "Ver registro completo") }
+    if (expanded) SummaryView(json, technical = true)
 }
 internal fun runTitle(kind: String) = when (kind) { "PVT" -> "Prueba de reacción"; "COGNITIVE" -> "Prueba cognitiva"; "REPORT" -> "Cuestionario"; "ASSESSMENT" -> "Recorrido breve"; "BATTERY" -> "Batería guiada"; else -> kind }
 internal fun displayTitle(title: String) = when (title) {

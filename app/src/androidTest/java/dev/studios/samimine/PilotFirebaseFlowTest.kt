@@ -33,6 +33,7 @@ class PilotFirebaseFlowTest {
     @Before fun setup() {
         Assume.assumeTrue("Run the emulator acceptance suite with -Pandroid.testInstrumentationRunnerArguments.pilotAuth=true",
             InstrumentationRegistry.getArguments().getString("pilotAuth") == "true")
+        PilotEnvironment.managementEmulatorHost = "127.0.0.1:5001"
         PilotEnvironment.demoTests = false
         val app = FirebaseApp.getApps(context).firstOrNull { it.name == "pilot-emulator" } ?: FirebaseApp.initializeApp(context,
             FirebaseOptions.Builder(FirebaseApp.getInstance().options).setProjectId("demo-samimine").build(), "pilot-emulator")
@@ -96,13 +97,13 @@ class PilotFirebaseFlowTest {
         compose.onNodeWithText("Trabajador A · Activo").performClick()
         waitText("Ver resultado y respuestas")
         compose.onAllNodesWithText("Ver resultado y respuestas").onFirst().performScrollTo().performClick()
-        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Respuestas registradas"))
-        compose.onNodeWithText("Respuestas registradas").performClick()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Respuestas registradas", substring = true))
+        compose.onNodeWithText("Respuestas registradas", substring = true).performClick()
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Registro 1"))
         compose.onNodeWithText("Registro 1").assertExists()
         logout()
         login("pilot-admin")
-        waitText("Administrador / supervisor")
+        waitText("Administrador")
         compose.waitUntil(30_000) { compose.onAllNodesWithText("Trabajador A · Activo").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Trabajador A · Activo").performClick()
         waitText("Participación recibida")
@@ -168,8 +169,7 @@ class PilotFirebaseFlowTest {
         container.users.updateWorker("pilot-worker-c", "Trabajador C", "Demo", "Demo", false, null)
         try {
             container.auth.signOut()
-            container.auth.signIn("pilot-worker-c@samimine.example", "Pilot-Emulator-2026!")
-            assertTrue(runCatching { container.users.profile("pilot-worker-c") }.exceptionOrNull() is AccessDenied)
+            assertTrue(runCatching { container.auth.signIn("pilot-worker-c@samimine.example", "Pilot-Emulator-2026!") }.isFailure)
             assertNull(container.sessionCache.restore("pilot-worker-c"))
         } finally {
             container.auth.signOut()
@@ -211,12 +211,11 @@ class PilotFirebaseFlowTest {
         assertEquals(true, delivered.getBoolean("complete"))
         container.auth.signOut()
         container.auth.signIn("pilot-wellbeing@samimine.example", "Pilot-Emulator-2026!")
-        assertTrue(container.firestore.document(resultPath).get(Source.SERVER).await().exists())
-        assertTrue(container.firestore.document("$resultPath/chunks/0").get(Source.SERVER).await().exists())
+        assertTrue(container.management.call("runs.detail", mapOf("workerUid" to "pilot-worker-a", "runId" to "BATTERY_$id")).getAsJsonArray("chunks").size() > 0)
         container.auth.signOut()
         container.auth.signIn("pilot-admin@samimine.example", "Pilot-Emulator-2026!")
         assertTrue(runCatching { container.firestore.document(resultPath).get(Source.SERVER).await() }.isFailure)
-        assertTrue(container.firestore.document("users/pilot-worker-a/tracking/BATTERY_$id").get(Source.SERVER).await().exists())
+        assertTrue(container.management.call("runs.list", mapOf("workerUid" to "pilot-worker-a")).getAsJsonArray("runs").size() > 0)
         val nextDraft = configurations.saveDraft(configurations.loadDraft().copy(modules = listOf("DSST")))
         val updated = configurations.publish(nextDraft)
         assertTrue(updated.version > published.version)
@@ -229,7 +228,7 @@ class PilotFirebaseFlowTest {
         val previousVersion = configurations.download()?.version ?: 0
         val batteryName = "Batería de aceptación ${UUID.randomUUID().toString().take(8)}"
         activity = ActivityScenario.launch(MainActivity::class.java)
-        waitText("Administrador / supervisor")
+        waitText("Administrador")
         try {
             compose.onNodeWithText("Trabajador B · Activo").performScrollTo().performClick()
             compose.onNodeWithText("Editar perfil y asignación").performScrollTo().performClick()
@@ -240,7 +239,7 @@ class PilotFirebaseFlowTest {
             waitText("Perfil y asignación guardados")
             val updated = container.users.profile(original.uid)
             assertEquals("Área de aceptación UI", updated.area)
-            assertNull(updated.wellbeingUid)
+            assertTrue(updated.responsibleUids.isEmpty())
             compose.onNodeWithTag("management-tab-batteries").performClick()
             waitText("Nombre de la batería")
             compose.onNodeWithText("Nombre de la batería").performTextReplacement(batteryName)
@@ -287,13 +286,13 @@ class PilotFirebaseFlowTest {
         firestore.useEmulator("127.0.0.1", args.getString("firestorePort")?.toInt() ?: 8080)
         auth.signInWithEmailAndPassword("pilot-admin@samimine.example", "Pilot-Emulator-2026!").await()
         try {
-            firestore.document("users/$uid").update("wellbeingUid", null).await()
+            FirebaseUserRepository(firestore).updateWorker(uid, "Trabajador A", "Demo", "Demo", true, null)
             waitText("La asignación cambió. Actualiza la lista de trabajadores.")
             compose.onNodeWithText("Resultado de actividad").assertDoesNotExist()
             compose.onNodeWithText("Trabajador A · Activo").assertDoesNotExist()
             compose.onNodeWithText("Trabajadores asignados").assertExists()
         } finally {
-            firestore.document("users/$uid").update("wellbeingUid", "pilot-wellbeing").await()
+            FirebaseUserRepository(firestore).updateWorker(uid, "Trabajador A", "Demo", "Demo", true, "pilot-wellbeing")
             auth.signOut(); firestore.terminate().await(); control.delete()
         }
     }

@@ -16,40 +16,15 @@ class FirebaseBatteryConfigurationRepository(private val db: FirebaseFirestore, 
     private val draft get() = root.collection("batteryDrafts").document("default")
     private val active get() = root.collection("batterySettings").document("active")
     private val gson = Gson()
-    suspend fun loadDraft(): BatteryDraft {
-        val row = draft.get(Source.SERVER).await()
-        return if (!row.exists()) BatteryDraft("Batería SamiMine", BatteryDefinition.completeOrder, 0)
-        else BatteryDraft(row.getString("name")!!, (row.get("modules") as List<*>).map { it as String }, row.getLong("revision")!!)
-    }
+    private val management get() = ManagementApi(com.google.firebase.auth.FirebaseAuth.getInstance(db.app))
+    suspend fun loadDraft(): BatteryDraft = gson.fromJson(management.call("battery.get").get("draft"), BatteryDraft::class.java)
     suspend fun saveDraft(value: BatteryDraft): BatteryDraft {
         validateShape(value)
-        db.runTransaction { tx ->
-            val old = tx.get(draft)
-            check((old.getLong("revision") ?: 0L) == value.revision) { "Otro administrador modificó el borrador. Vuelve a cargarlo." }
-            tx.set(draft, mapOf("name" to value.name.trim(), "modules" to value.modules,
-                "revision" to value.revision + 1, "schemaVersion" to 1))
-        }.await()
-        return value.copy(name = value.name.trim(), revision = value.revision + 1)
+        return gson.fromJson(management.call("battery.save", mapOf("name" to value.name, "modules" to value.modules, "revision" to value.revision)).get("draft"), BatteryDraft::class.java)
     }
     suspend fun publish(value: BatteryDraft): BatteryDefinition {
         validateShape(value)
-        val protocols = BatteryCatalog.modules().filter { it.id in value.modules }.associate { it.id to checkNotNull(it.protocolVersion) }
-        // Availability is checked both here and by Security Rules against the server-owned catalog.
-        BatteryDefinition("default", value.name, 1, organizationId, value.modules, protocols).validate()
-        val result = db.runTransaction { tx ->
-            val currentDraft = tx.get(draft)
-            val current = tx.get(active)
-            check(currentDraft.getLong("revision") == value.revision && currentDraft.getString("name") == value.name &&
-                currentDraft.get("modules") == value.modules) { "Guarda o vuelve a cargar el borrador antes de publicar." }
-            val version = (current.getLong("version") ?: 0L) + 1
-            val definition = BatteryDefinition("default", value.name, version.toInt(), organizationId, value.modules, protocols)
-            val reference = root.collection("batteryVersions").document(version.toString())
-            tx.set(reference, mapOf("id" to definition.id, "name" to definition.name, "version" to version,
-                "organizationId" to organizationId, "modules" to value.modules, "protocols" to protocols, "schemaVersion" to 1))
-            tx.set(active, mapOf("version" to version))
-            definition
-        }.await()
-        return result
+        return gson.fromJson(management.call("battery.publish", mapOf("name" to value.name, "modules" to value.modules, "revision" to value.revision)).get("definition"), BatteryDefinition::class.java).also { it.validate() }
     }
     suspend fun download(): BatteryDefinition? {
         val version = active.get(Source.SERVER).await().getLong("version") ?: return null

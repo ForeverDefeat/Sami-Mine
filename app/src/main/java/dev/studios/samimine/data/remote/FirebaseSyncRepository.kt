@@ -56,7 +56,11 @@ class FirebaseSyncRepository(
                 val item = checkNotNull(database.battery().report(entry.runId, entry.workerId)).toDomain()
                 root = gson.toJsonTree(item).asJsonObject
                 val answers = root.remove("answers").asJsonObject
-                rows = answers.entrySet().map { (key, value) -> JsonObject().apply { addProperty("question", key); add("answer", value) } }
+                rows = answers.entrySet().map { (key, value) -> JsonObject().apply {
+                    val question = item.definitionSnapshot?.questions?.firstOrNull { it.id == key }
+                    addProperty("question", question?.text ?: key); add("answer", value)
+                    question?.options?.firstOrNull { it.ordinal == value.asInt }?.let { addProperty("answerLabel", it.label) }
+                } }
                 title = item.instrumentId.name; status = if (item.omitted) "OMITTED" else "COMPLETED"; started = item.answeredAtMillis
             }
             "ASSESSMENT" -> {

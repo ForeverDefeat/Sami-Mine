@@ -25,7 +25,8 @@ data class BatteryStep(val moduleId: String, val status: BatteryStepStatus = Bat
     val attempts: List<BatteryAttempt> = emptyList())
 data class GuidedBatteryRun(val id: String, val workerId: String, val shift: Shift, val startedAtMillis: Long,
     val definition: BatteryDefinition, val steps: List<BatteryStep> = definition.modules.map { BatteryStep(it) },
-    val status: BatteryRunStatus = BatteryRunStatus.PREPARED, val finishedAtMillis: Long? = null) {
+    val status: BatteryRunStatus = BatteryRunStatus.PREPARED, val finishedAtMillis: Long? = null,
+    val instrumentSnapshots: List<InstrumentDefinition>? = null) {
     val nextStep: Int get() = steps.indexOfFirst { it.status !in setOf(BatteryStepStatus.COMPLETED, BatteryStepStatus.OMITTED) }
     val terminal: Boolean get() = status in setOf(BatteryRunStatus.COMPLETED, BatteryRunStatus.ABANDONED)
     fun validate() {

@@ -26,19 +26,17 @@ class FirebaseUserRepository(private val db: FirebaseFirestore) : UserRepository
         val doc = db.collection("users").document(uid).get(Source.SERVER).await()
         return doc.toProfile().also { if (!it.active) throw AccessDenied() }
     }
-    override suspend fun workers(profile: UserProfile, after: String?): List<UserProfile> {
-        var query: Query = db.collection("users").whereEqualTo("organizationId", profile.organizationId).whereEqualTo("role", "WORKER")
-        if (profile.role == UserRole.WELLBEING) query = query.whereEqualTo("wellbeingUid", profile.uid).whereEqualTo("active", true)
-        query = query.orderBy(FieldPath.documentId()).limit(25)
-        if (after != null) query = query.startAfter(after)
-        return query.get(Source.SERVER).await().documents.map { it.toProfile() }
-    }
-    override suspend fun wellbeing(profile: UserProfile): List<UserProfile> = db.collection("users")
-        .whereEqualTo("organizationId", profile.organizationId).whereEqualTo("role", "WELLBEING")
-        .whereEqualTo("active", true).limit(50).get(Source.SERVER).await().documents.map { it.toProfile() }
+    private val management get() = ManagementApi(FirebaseAuth.getInstance(db.app))
+    override suspend fun workers(profile: UserProfile, after: String?): List<UserProfile> =
+        management.profiles(management.call("users.list", mapOf("after" to after, "workersOnly" to true)))
+    override suspend fun wellbeing(profile: UserProfile): List<UserProfile> =
+        management.profiles(management.call("wellbeing.list"))
     override suspend fun updateWorker(uid: String, name: String, area: String, employment: String, active: Boolean, wellbeingUid: String?) {
-        db.collection("users").document(uid).update(mapOf("name" to name.trim(), "area" to area.trim(),
-            "employment" to employment.trim(), "active" to active, "wellbeingUid" to wellbeingUid)).await()
+        val current = db.collection("users").document(uid).get(Source.SERVER).await().toProfile()
+        management.call("users.update", mapOf("uid" to uid, "name" to name, "area" to area,
+            "employment" to employment, "active" to active, "role" to current.role.name,
+            "shift" to current.shift, "wellbeingUids" to listOfNotNull(wellbeingUid), "revision" to current.revision,
+            "operationId" to java.util.UUID.randomUUID().toString()))
     }
 }
 
@@ -46,7 +44,8 @@ fun DocumentSnapshot.toProfile(): UserProfile {
     if (!exists()) throw AccessDenied()
     return UserProfile(id, getString("name") ?: throw AccessDenied(), getString("organizationId") ?: throw AccessDenied(),
         UserRole.valueOf(getString("role") ?: throw AccessDenied()), getBoolean("active") == true,
-        getString("area") ?: "", getString("employment") ?: "", getString("wellbeingUid"))
+        getString("area") ?: "", getString("employment") ?: "", getString("wellbeingUid"),
+        (get("wellbeingUids") as? List<*>)?.filterIsInstance<String>(), getLong("revision") ?: 0, getString("shift") ?: "")
 }
 
 /**
@@ -88,6 +87,7 @@ fun Context.isOnline(): Boolean {
 }
 
 object PilotEnvironment { // Set only by the instrumented test runner; never by intents or preferences.
+    var managementEmulatorHost: String? = null
     var demoTests = false
     var firebaseApp: com.google.firebase.FirebaseApp? = null
 }

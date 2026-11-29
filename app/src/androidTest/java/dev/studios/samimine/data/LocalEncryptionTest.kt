@@ -89,6 +89,34 @@ class LocalEncryptionTest {
         assertNull("Un valor ilegible se descarta", preferences.getString("profile", null))
     }
 
+    @Test fun versionSixPlaintextMigratesToSevenAndKeepsPendingUploads() = runBlocking {
+        val name = newName()
+        val schema = InstrumentationRegistry.getInstrumentation().context.assets
+            .open("dev.studios.samimine.data.local.database.SamiMineDatabase/6.json").bufferedReader().use { it.readText() }
+        val database = com.google.gson.JsonParser.parseString(schema).asJsonObject.getAsJsonObject("database")
+        val file = context.getDatabasePath(name)
+        file.parentFile!!.mkdirs()
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(file, null).use { old ->
+            database.getAsJsonArray("entities").forEach { element ->
+                val table = element.asJsonObject
+                val tableName = table.get("tableName").asString
+                old.execSQL(table.get("createSql").asString.replace("\${TABLE_NAME}", tableName))
+                table.getAsJsonArray("indices")?.forEach { index -> old.execSQL(index.asJsonObject.get("createSql").asString.replace("\${TABLE_NAME}", tableName)) }
+            }
+            database.getAsJsonArray("setupQueries").forEach { old.execSQL(it.asString) }
+            old.execSQL("INSERT INTO sync_queue (kind,runId,workerId,state,attempts,error) VALUES ('PVT','pending-v6','worker-v6','PENDING',0,NULL)")
+            old.version = 6
+        }
+        Room.databaseBuilder(context, SamiMineDatabase::class.java, name)
+            .openHelperFactory(EncryptedOpenHelperFactory(context) { cipher.databasePassphrase() })
+            .addMigrations(SamiMineDatabase.MIGRATION_6_7).build().use { migrated ->
+                assertEquals(listOf("pending-v6"), migrated.sync().pending("worker-v6").map(SyncEntry::runId))
+                assertEquals(7, migrated.openHelper.writableDatabase.version)
+            }
+        assertFalse(PlaintextDatabaseEncryptor.isPlaintext(file))
+        encrypted(name).use { assertEquals(1, it.sync().pending("worker-v6").size) }
+    }
+
     private fun newName() = "encryption-${UUID.randomUUID()}.db".also(names::add)
 
     private fun encrypted(name: String) = Room.databaseBuilder(context, SamiMineDatabase::class.java, name)

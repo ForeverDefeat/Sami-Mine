@@ -54,14 +54,17 @@ class ExtendedBatteryFlowTest {
         compose.onNodeWithText("experimental-1back-v1", substring = true).assertExists()
     }
 
-    @Test fun pendingScalesExplainAvailabilityAndBriefCannotStart() {
+    @Test fun trialScalesSaveAndBriefCanStart() {
         home()
-        compose.onNodeWithText("Iniciar recorrido breve").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("Iniciar recorrido breve").performScrollTo().assertIsEnabled()
         compose.onNodeWithTag("tab-QUESTIONNAIRES").performClick()
         compose.onNodeWithText("Somnolencia actual · KSS").performScrollTo().performClick()
-        compose.onNodeWithText("PENDIENTE DE HABILITACIÓN").assertExists()
-        compose.onNodeWithText("Guardar respuestas").assertDoesNotExist()
-        compose.onNodeWithText("Volver al catálogo").performClick()
+        compose.onNodeWithText("VERSIÓN DE PRUEBA").assertExists()
+        compose.onNodeWithText("Guardar respuestas").assertIsNotEnabled()
+        compose.onNodeWithTag("answer-kss-3").performScrollTo().performClick()
+        compose.onNodeWithText("Guardar respuestas").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Respuestas guardadas").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Volver a cuestionarios").performClick()
         compose.onNodeWithTag("tab-QUESTIONNAIRES").assertIsSelected()
         compose.onNodeWithTag("tab-HOME").performClick()
         compose.onNodeWithText("Iniciar prueba de reacción").performScrollTo().assertIsEnabled()

@@ -84,7 +84,7 @@ fun SamiMineApp(model: SamiMineViewModel, lockedWorker: Worker? = null, signOut:
                                 Destination.RECOMMENDATIONS -> RecommendationsScreen()
                                 Destination.TESTS, Destination.QUESTIONNAIRES -> WorkerCatalogScreen(
                                     state.destination == Destination.QUESTIONNAIRES, model.instruments, enabled,
-                                    model::instructions, model::chooseCognitiveTest, model::openInstrument)
+                                    model::instructions, model::chooseCognitiveTest, model::openInstrument, model::refreshInstruments)
                                 Destination.INSTRUCTIONS -> InstructionsScreen(!state.busy && state.error == null, model::start)
                                 Destination.PVT -> {
                                     val evaluationId = state.evaluation!!.id

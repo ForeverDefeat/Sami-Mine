@@ -18,7 +18,7 @@ import dev.studios.samimine.data.local.dao.GuidedBatteryDao
  */
 @Database(entities = [EvaluationEntity::class, AttemptEntity::class, CognitiveSessionEntity::class, CognitiveTrialEntity::class,
     AssessmentEntity::class, SelfReportEntity::class, MetricEntity::class, SyncEntry::class,
-    GuidedBatteryEntity::class, BatteryConfigCache::class], version = 6, exportSchema = true)
+    GuidedBatteryEntity::class, BatteryConfigCache::class], version = 7, exportSchema = true)
 abstract class SamiMineDatabase : RoomDatabase() {
     abstract fun sync(): SyncDao
     abstract fun evaluations(): EvaluationDao
@@ -27,6 +27,11 @@ abstract class SamiMineDatabase : RoomDatabase() {
     abstract fun guided(): GuidedBatteryDao
 
     companion object {
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE self_reports ADD COLUMN definitionJson TEXT")
+            }
+        }
         val MIGRATION_5_6: Migration = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE TABLE IF NOT EXISTS battery_runs (id TEXT NOT NULL, workerId TEXT NOT NULL, status TEXT NOT NULL, startedAtMillis INTEGER NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(id))")

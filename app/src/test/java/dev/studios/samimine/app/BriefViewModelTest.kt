@@ -124,6 +124,41 @@ class BriefViewModelTest {
         assertEquals(Destination.QUESTIONNAIRES, model.state.value.destination)
     }
 
+    @Test fun trialChalderRequiresAllItemsAndSavesTheExactFormWithoutDefaultTotal() {
+        model.viewModelScope.cancel()
+        model = SamiMineViewModel(store, EvaluationUseCases(store), MonotonicClock { 1L })
+        tick(); model.selectWorker(Worker("a", "Demo", "Area", "Demo")); model.selectShift(Shift.DAY)
+        model.openInstrument(InstrumentId.CHALDER)
+        val form = model.state.value.instrument!!
+        model.submitReport(mapOf(form.questions.first().id to "1"), null, null); tick()
+        assertTrue(store.reports.isEmpty())
+        model.submitReport(form.questions.associate { it.id to "2" }, null, null); tick()
+        val report = store.reports.single()
+        assertEquals(14, report.answers.size)
+        assertNull(report.total)
+        assertEquals(form, report.definitionSnapshot)
+        assertEquals("trial-chalder-r0", report.instrumentVersion)
+    }
+
+    @Test fun healthEditsOnlyAffectNewFormsAndTrialSumRequiresExplicitSelection() {
+        model.viewModelScope.cancel()
+        var published = TrialInstruments.definitions
+        model = SamiMineViewModel(store, EvaluationUseCases(store), MonotonicClock { 1L }, instrumentLoader = { published })
+        tick(); model.selectWorker(Worker("a", "Demo", "Area", "Demo")); model.selectShift(Shift.DAY)
+        model.selectTab(WorkerTab.QUESTIONNAIRES); model.openInstrument(InstrumentId.CHALDER)
+        val original = model.state.value.instrument!!
+        published = published.map { it.copy(version = "trial-${it.id.name.lowercase()}-r1", scoringMethod = if (it.id == InstrumentId.CHALDER) "TRIAL_ORDINAL_SUM" else "ORDINAL_ONLY") }
+        model.refreshInstruments(); tick()
+        assertEquals(original, model.state.value.instrument)
+        model.submitReport(original.questions.associate { it.id to "2" }, null, null); tick()
+        assertNull(store.reports.single().total)
+        model.home(); model.refreshInstruments(); tick(); model.openInstrument(InstrumentId.CHALDER)
+        model.submitReport(original.questions.associate { it.id to "2" }, null, null); tick()
+        assertEquals(28, store.reports.last().total)
+        assertEquals("trial-chalder-r1", store.reports.last().definitionSnapshot!!.version)
+        assertEquals("trial-chalder-r0", store.reports.first().definitionSnapshot!!.version)
+    }
+
     private class Store : EvaluationRepository, BatteryRepository {
         var parent: AssessmentSession? = null
         var pvt: Evaluation? = null

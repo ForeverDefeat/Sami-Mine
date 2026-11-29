@@ -12,6 +12,7 @@ import dev.studios.samimine.data.local.database.SamiMineDatabase.Companion.MIGRA
 import dev.studios.samimine.data.local.database.SamiMineDatabase.Companion.MIGRATION_2_3
 import dev.studios.samimine.data.local.database.SamiMineDatabase.Companion.MIGRATION_3_4
 import dev.studios.samimine.data.local.database.SamiMineDatabase.Companion.MIGRATION_4_5
+import dev.studios.samimine.data.local.database.SamiMineDatabase.Companion.MIGRATION_6_7
 import dev.studios.samimine.data.local.database.SamiMineDatabase.Companion.MIGRATION_5_6
 import dev.studios.samimine.data.remote.*
 import com.google.firebase.auth.FirebaseAuth
@@ -29,7 +30,7 @@ class AppContainer(private val context: Context) {
     private fun openDatabase(name: String): SamiMineDatabase =
         Room.databaseBuilder(context.applicationContext, SamiMineDatabase::class.java, name)
             .openHelperFactory(encryptedOpenHelper)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build()
 
     private val database = openDatabase("samimine-demo.db")
     val repository = RoomEvaluationRepository(database)
@@ -43,6 +44,7 @@ class AppContainer(private val context: Context) {
         }
     }
     val auth by lazy { FirebaseAuthRepository(firebaseAuth) }
+    val management by lazy { ManagementApi(firebaseAuth) }
     val users by lazy { FirebaseUserRepository(firestore) }
     val sessionCache by lazy { WorkerSessionCache(context, localCipher) }
     private val userDatabases = mutableMapOf<String, SamiMineDatabase>()

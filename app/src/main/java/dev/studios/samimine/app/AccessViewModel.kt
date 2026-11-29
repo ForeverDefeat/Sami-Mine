@@ -49,7 +49,7 @@ class AccessViewModel(private val context: Context, val container: AppContainer)
             try { action(); retryAction = null }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
-                mutableState.update { if (failure is FirebaseFirestoreException && failure.code == FirebaseFirestoreException.Code.PERMISSION_DENIED)
+                mutableState.update { if (failure is ManagementFailure && failure.status == 403 || failure is FirebaseFirestoreException && failure.code == FirebaseFirestoreException.Code.PERMISSION_DENIED)
                     it.copy(error = message(failure), workers = emptyList(), selectedWorker = null, runs = emptyList(), detail = null, detailChunks = emptyList(), detailParents = emptyList())
                     else it.copy(error = message(failure)) }
                 if (failure is AccessDenied) blockAccess()
@@ -155,7 +155,7 @@ class AccessViewModel(private val context: Context, val container: AppContainer)
             if (version != generation || container.auth.currentUid != session.profile.uid) return@addSnapshotListener
             val serverProfile = snapshot?.takeIf { !it.metadata.isFromCache }?.let { runCatching { it.toProfile() }.getOrNull() }
             if (failure != null || (snapshot != null && !snapshot.metadata.isFromCache &&
-                    (serverProfile == null || !serverProfile.active || serverProfile.wellbeingUid != session.profile.uid))) {
+                    (serverProfile == null || !serverProfile.active || session.profile.uid !in serverProfile.responsibleUids))) {
                 actionJob?.cancel()
                 retryAction = null
                 mutableState.update { it.copy(selectedWorker = null, runs = emptyList(), detail = null, detailChunks = emptyList(), detailParents = emptyList(),
@@ -195,17 +195,11 @@ class AccessViewModel(private val context: Context, val container: AppContainer)
     private suspend fun loadRuns(more: Boolean) {
         val profile = requireOnline()
         val worker = checkNotNull(state.value.selectedWorker)
-        val admin = profile.role == UserRole.ADMIN
-        var query: Query = container.firestore.collection("users").document(worker.uid).collection(if (admin) "tracking" else "results")
-        if (!admin) query = query.whereEqualTo("complete", true)
-        query = query.orderBy("startedAtMillis", Query.Direction.DESCENDING).orderBy(FieldPath.documentId()).limit(25)
-        if (more && lastRun != null) query = query.startAfter(lastRun!!)
-        val page = query.get(Source.SERVER).await().documents
-        if (state.value.selectedWorker?.uid != worker.uid || state.value.session?.offline != false || container.auth.currentUid != profile.uid) return
-        lastRun = page.lastOrNull()
-        val runs = page.map { RemoteRun(it.id, it.getString("kind") ?: "", it.getString("status") ?: "", it.getLong("startedAtMillis") ?: 0,
-            if (admin) null else it.getString("summaryJson"), if (admin) null else it.getString("title")) }
-        mutableState.update { it.copy(runs = if (more) it.runs + runs else runs, moreRuns = page.size == 25) }
+        val response = container.management.call("runs.list", mapOf("workerUid" to worker.uid,
+            "after" to if (more) state.value.runs.lastOrNull()?.let { mapOf("id" to it.id, "startedAtMillis" to it.startedAtMillis) } else null))
+        val runs = response.getAsJsonArray("runs").map { com.google.gson.Gson().fromJson(it, RemoteRun::class.java) }
+        if (state.value.selectedWorker?.uid != worker.uid || container.auth.currentUid != profile.uid) return
+        mutableState.update { it.copy(runs = if (more) it.runs + runs else runs, moreRuns = response.get("more").asBoolean) }
     }
     fun detail(run: RemoteRun, nested: Boolean = false, returning: Boolean = false) {
         val parents = state.value.detailParents
@@ -213,31 +207,27 @@ class AccessViewModel(private val context: Context, val container: AppContainer)
         launchAction {
             val profile = requireOnline(); check(profile.role == UserRole.WELLBEING)
             val worker = checkNotNull(state.value.selectedWorker)
-            val root = container.firestore.collection("users").document(worker.uid).collection("results").document(run.id)
-            val current = root.get(Source.SERVER).await()
-            check(current.getBoolean("complete") == true)
-            val chunks = mutableListOf<String>()
-            var lastIndex = -1L
-            do {
-                val page = root.collection("chunks").orderBy("index").startAfter(lastIndex).limit(100).get(Source.SERVER).await().documents
-                chunks += page.map { checkNotNull(it.getString("json")) }
-                if (page.isNotEmpty()) lastIndex = page.last().getLong("index")!!
-            } while (page.size == 100)
-            check(chunks.size.toLong() == current.getLong("chunkCount"))
-            if (state.value.selectedWorker?.uid != worker.uid || state.value.session?.offline != false || container.auth.currentUid != profile.uid) return@launchAction
-            mutableState.update { it.copy(detail = RemoteRun(current.id, current.getString("kind") ?: run.kind,
-                current.getString("status") ?: run.status, current.getLong("startedAtMillis") ?: run.startedAtMillis,
-                current.getString("summaryJson"), current.getString("title")), detailChunks = chunks,
+            val response = container.management.call("runs.detail", mapOf("workerUid" to worker.uid, "runId" to run.id))
+            if (state.value.selectedWorker?.uid != worker.uid || container.auth.currentUid != profile.uid) return@launchAction
+            val current = com.google.gson.Gson().fromJson(response.get("run"), RemoteRun::class.java)
+            mutableState.update { it.copy(detail = current, detailChunks = response.getAsJsonArray("chunks").map { c -> c.asString },
                 detailParents = if (returning) parents.dropLast(1) else if (nested && parent != null) parents + parent else emptyList()) }
         }
     }
-    fun saveWorker(worker: UserProfile, name: String, area: String, employment: String, active: Boolean, wellbeingUid: String?) {
+    fun saveWorker(worker: UserProfile, name: String, area: String, employment: String, active: Boolean, wellbeingUid: String?) =
+        saveWorker(worker, name, area, employment, active, listOfNotNull(wellbeingUid))
+
+    fun saveWorker(worker: UserProfile, name: String, area: String, employment: String, active: Boolean, wellbeingUids: List<String>) {
+        val operationId = java.util.UUID.randomUUID().toString()
         launchAction {
             check(requireOnline().role == UserRole.ADMIN)
             require(name.trim().length in 1..100 && area.length <= 100 && employment.length <= 100)
-            container.users.updateWorker(worker.uid, name, area, employment, active, wellbeingUid)
-            val updated = worker.copy(name = name.trim(), area = area.trim(), employment = employment.trim(), active = active, wellbeingUid = wellbeingUid)
-            mutableState.update { it.copy(selectedWorker = updated, workers = it.workers.map { row -> if (row.uid == worker.uid) updated else row }, notice = "Perfil y asignación guardados", profileSaveVersion = it.profileSaveVersion + 1) }
+            val response = container.management.call("users.update", mapOf("uid" to worker.uid, "name" to name, "area" to area,
+                "employment" to employment, "active" to active, "role" to worker.role.name, "shift" to worker.shift,
+                "wellbeingUids" to wellbeingUids, "revision" to worker.revision, "operationId" to operationId))
+            val updated = container.management.profile(response)
+            mutableState.update { it.copy(selectedWorker = updated, workers = it.workers.map { row -> if (row.uid == worker.uid) updated else row },
+                notice = "Perfil y asignación guardados", profileSaveVersion = it.profileSaveVersion + 1) }
         }
     }
     fun backToWorkers() {
@@ -264,6 +254,7 @@ class AccessViewModel(private val context: Context, val container: AppContainer)
         is FirebaseAuthInvalidCredentialsException, is FirebaseAuthInvalidUserException -> "Correo o contraseña incorrectos, o cuenta no habilitada."
         is FirebaseAuthException -> "No se pudo iniciar sesión. Revisa las credenciales o contacta al administrador."
         is FirebaseNetworkException -> "Se necesita conexión a Internet para esta acción."
+        is ManagementFailure -> failure.message ?: "No se pudo completar la operación."
         else -> accessError(failure)
     }
     override fun onCleared() { connectivity.unregisterNetworkCallback(networkCallback); super.onCleared() }

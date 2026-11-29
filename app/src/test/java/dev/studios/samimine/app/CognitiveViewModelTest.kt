@@ -246,6 +246,10 @@ class CognitiveViewModelTest {
     }
 
     @Test fun pendingKssCannotStartBriefOrStoreInventedAnswers() {
+        model.viewModelScope.cancel()
+        model = SamiMineViewModel(store, EvaluationUseCases(store), MonotonicClock { 0 }, store,
+            { dispatcher.scheduler.currentTime }, instruments = InstrumentCatalog.definitions.map { it.copy(trial = false) })
+        tick(); model.selectWorker(Worker("a", "Demo", "Area", "Demo")); model.selectShift(Shift.DAY)
         model.startBrief(); tick()
         assertEquals(Destination.HOME, model.state.value.destination)
         model.openInstrument(InstrumentId.KSS)
