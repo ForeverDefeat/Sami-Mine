@@ -10,7 +10,9 @@ service cloud.firestore {
     function administrator() { return active() && actor().role == 'ADMIN'; }
     function owner(uid) { return active() && request.auth.uid == uid && actor().role == 'WORKER'; }
     // users.wellbeingUids is the authoritative list. Explicit [] never falls back to legacy.
-    // Accounts, followups and audit are server-managed; Android may only watch assignment metadata.
+    // Accounts and audit remain server-managed. Spark reads and followups use scoped rules.
+    // users: organization/role/active/assignment metadata, no email or credentials.
+    // followups: immutable authorUid/authorName/workerUid/text/createdAtMillis/createdAt.
     function assigned(uid) {
       return active() && actor().role == 'WELLBEING' && user(uid).role == 'WORKER'
         && user(uid).active == true && (('wellbeingUids' in user(uid) && request.auth.uid in user(uid).wellbeingUids) ||
@@ -61,12 +63,31 @@ service cloud.firestore {
       allow get: if signedIn() && (request.auth.uid == uid ||
         (sameOrganization(uid) && (administrator() || assigned(uid))));
       // Lists and account mutations pass through the audited management service.
-      allow list, create, update, delete: if false;
-      match /followups/{entry} { allow read, write: if false; }
+      allow list: if request.query.limit <= 25 && active() && resource.data.organizationId == actor().organizationId
+        && resource.data.role == 'WORKER' && resource.data.active == true
+        && (administrator() || (actor().role == 'WELLBEING' && request.auth.uid in resource.data.wellbeingUids));
+      allow list: if request.query.limit <= 50 && administrator() && resource.data.organizationId == actor().organizationId
+        && resource.data.role == 'WELLBEING' && resource.data.active == true;
+      allow create, update, delete: if false;
+      match /followups/{entry} {
+        function validFollowup(data) {
+          return data.keys().hasAll(['authorUid','authorName','workerUid','text','createdAtMillis','createdAt'])
+            && data.keys().hasOnly(['authorUid','authorName','workerUid','text','createdAtMillis','createdAt'])
+            && data.authorUid == request.auth.uid && data.authorName == actor().name && data.workerUid == uid
+            && validText(data.text, 1, 4000) && data.createdAt == request.time
+            && data.createdAtMillis is int && data.createdAtMillis >= request.time.toMillis() - 300000
+            && data.createdAtMillis <= request.time.toMillis() + 300000;
+        }
+        allow get: if assigned(uid);
+        allow list: if assigned(uid) && request.query.limit <= 25;
+        allow create: if assigned(uid) && validFollowup(request.resource.data)
+          && entry.matches(request.auth.uid + '_[A-Za-z0-9-]{1,128}');
+        allow update, delete: if false;
+      }
 
       match /results/{runId} {
-        allow get: if owner(uid);
-        allow list: if request.query.limit <= 25 && owner(uid);
+        allow get: if owner(uid) || (assigned(uid) && resource.data.complete == true);
+        allow list: if request.query.limit <= 25 && (owner(uid) || (assigned(uid) && resource.data.complete == true));
         allow create: if owner(uid) && validResult(request.resource.data, uid) && request.resource.data.complete == false;
         allow update: if owner(uid) && validResult(request.resource.data, uid)
           && (request.resource.data == resource.data || (resource.data.complete == false && request.resource.data.complete == true
@@ -75,8 +96,8 @@ service cloud.firestore {
         allow delete: if false;
         match /chunks/{chunkId} {
           function result() { return get(/databases/$(database)/documents/users/$(uid)/results/$(runId)).data; }
-          allow get: if owner(uid);
-          allow list: if request.query.limit <= 100 && owner(uid);
+          allow get: if owner(uid) || (assigned(uid) && result().complete == true);
+          allow list: if request.query.limit <= 100 && (owner(uid) || (assigned(uid) && result().complete == true));
           allow create: if owner(uid) && result().complete == false && validChunk(request.resource.data, chunkId, result().chunkCount);
           allow update: if owner(uid) && validChunk(request.resource.data, chunkId, result().chunkCount) && request.resource.data == resource.data;
           allow delete: if false;
@@ -84,8 +105,8 @@ service cloud.firestore {
       }
       match /tracking/{runId} {
         function resultAfter() { return getAfter(/databases/$(database)/documents/users/$(uid)/results/$(runId)).data; }
-        allow get: if owner(uid);
-        allow list: if request.query.limit <= 25 && owner(uid);
+        allow get: if owner(uid) || (administrator() && sameOrganization(uid) && user(uid).active == true);
+        allow list: if request.query.limit <= 25 && (owner(uid) || (administrator() && sameOrganization(uid) && user(uid).active == true));
         allow create: if owner(uid) && validTracking(request.resource.data, uid, resultAfter());
         allow update, delete: if false;
       }
@@ -189,14 +210,31 @@ service cloud.firestore {
           && request.resource.data.rules is list && request.resource.data.rules.size() <= 30;
         allow update, delete, list: if false;
       }
-      match /batteryDrafts/{id} { allow read, write: if false; }
+      match /batteryDrafts/{id} {
+        allow get: if id == 'default' && configurationAdmin(org);
+        allow create: if id == 'default' && configurationAdmin(org) && validDraft(request.resource.data) && request.resource.data.revision == 1;
+        allow update: if id == 'default' && configurationAdmin(org) && validDraft(request.resource.data)
+          && request.resource.data.revision == resource.data.revision + 1;
+        allow list, delete: if false;
+      }
       match /batteryVersions/{version} {
         allow get: if organizationReader(org);
-        allow list, create, update, delete: if false;
+        allow create: if configurationAdmin(org) && validPublished(request.resource.data, org, version)
+          && request.resource.data.version == currentBatteryVersion(org) + 1
+          && getAfter(/databases/$(database)/documents/organizations/$(org)/batterySettings/active).data.version == request.resource.data.version
+          && request.resource.data.name == get(/databases/$(database)/documents/organizations/$(org)/batteryDrafts/default).data.name
+          && request.resource.data.modules == get(/databases/$(database)/documents/organizations/$(org)/batteryDrafts/default).data.modules;
+        allow list, update, delete: if false;
       }
       match /batterySettings/{id} {
         allow get: if organizationReader(org) && id == 'active';
-        allow list, create, update, delete: if false;
+        allow create, update: if id == 'active' && configurationAdmin(org)
+          && request.resource.data.keys().hasAll(['version','publishedDraftRevision'])
+          && request.resource.data.keys().hasOnly(['version','publishedDraftRevision'])
+          && request.resource.data.version is int && request.resource.data.version == currentBatteryVersion(org) + 1
+          && request.resource.data.publishedDraftRevision == get(/databases/$(database)/documents/organizations/$(org)/batteryDrafts/default).data.revision
+          && getAfter(/databases/$(database)/documents/organizations/$(org)/batteryVersions/$(string(request.resource.data.version))).data.version == request.resource.data.version;
+        allow list, delete: if false;
       }
     }
     match /{document=**} { allow read, write: if false; }

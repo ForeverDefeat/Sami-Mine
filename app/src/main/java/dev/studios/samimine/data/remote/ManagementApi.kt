@@ -17,6 +17,7 @@ class ManagementFailure(val status: Int, message: String) : Exception(message)
 class ManagementApi(private val auth: FirebaseAuth) {
     private val gson = Gson()
     suspend fun call(action: String, fields: Map<String, Any?> = emptyMap()): JsonObject {
+        if (SparkManagement.supports(action, fields)) return SparkManagement(auth).call(action, fields)
         val user = auth.currentUser ?: throw AccessDenied()
         val token = user.getIdToken(false).await().token ?: throw AccessDenied()
         val project = checkNotNull(auth.app.options.projectId)

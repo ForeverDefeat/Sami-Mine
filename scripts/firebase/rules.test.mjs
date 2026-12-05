@@ -16,7 +16,7 @@ const batteryVersion = (extra = {}) => ({ id: 'default', name: 'Batería de prue
 async function publishConfiguration(client, value = batteryVersion()) {
   const batch = writeBatch(client);
   batch.set(doc(client, `${configurationRoot}/batteryVersions/${value.version}`), value);
-  batch.set(doc(client, `${configurationRoot}/batterySettings/active`), { version: value.version });
+  batch.set(doc(client, `${configurationRoot}/batterySettings/active`), { version: value.version, publishedDraftRevision: 1 });
   return batch.commit();
 }
 before(async () => {
@@ -32,13 +32,23 @@ beforeEach(async () => {
   });
 });
 
-test('battery administration cannot bypass the audited service, even for admins', async () => {
-  for (const uid of ['a','well','admin','foreign','unknown']) {
+test('Spark battery publishing requires admin, saved draft, valid protocol and atomic pointer', async () => {
+  for (const uid of ['a','well','foreign','unknown']) {
     await assertFails(setDoc(doc(db(uid), configurationRoot + '/batteryDrafts/default'), batteryDraft()));
     await assertFails(getDoc(doc(db(uid), configurationRoot + '/batteryDrafts/default')));
     await assertFails(publishConfiguration(db(uid)));
   }
-  await assertFails(setDoc(doc(db('admin'), 'instrument_catalog/KSS'), {approved:true,version:'invented'}));
+  const client = db('admin');
+  await assertFails(publishConfiguration(client));
+  await assertSucceeds(setDoc(doc(client, configurationRoot + '/batteryDrafts/default'), batteryDraft()));
+  await assertSucceeds(getDoc(doc(client, configurationRoot + '/batteryDrafts/default')));
+  await assertFails(publishConfiguration(client, batteryVersion({ protocols: {PVT:'forged',DSST:'experimental-dsst-v1'} })));
+  await assertFails(publishConfiguration(client, batteryVersion({name:'unsaved'})));
+  await assertSucceeds(publishConfiguration(client));
+  await assertFails(publishConfiguration(client));
+  await assertFails(updateDoc(doc(client, configurationRoot + '/batteryDrafts/default'), { revision: 3 }));
+  await assertSucceeds(updateDoc(doc(client, configurationRoot + '/batteryDrafts/default'), { revision: 2 }));
+  await assertFails(setDoc(doc(client, 'instrument_catalog/KSS'), {approved:true,version:'invented'}));
 });
 test('published configurations remain readable to the organization but immutable', async () => {
   await env.withSecurityRulesDisabled(async ctx => {
@@ -124,20 +134,20 @@ test('unprofiled and anonymous accounts cannot access results', async () => {
   await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(), resultPath)));
   await assertFails(setDoc(doc(db('unknown'), 'users/unknown'), profile('unknown', 'ADMIN')));
 });
-test('owner isolated; wellbeing must use audited service even for complete assigned evaluations', async () => {
+test('Spark wellbeing reads only completed assigned evaluations', async () => {
   await draft();
   await assertSucceeds(getDoc(doc(db('a'), resultPath)));
   for (const uid of ['b', 'well', 'other-well', 'admin', 'foreign']) await assertFails(getDoc(doc(db(uid), resultPath)));
   await finalize();
-  await assertFails(getDoc(doc(db('well'), resultPath)));
-  await assertFails(getDocs(query(collection(db('well'), 'users/a/results'), where('complete', '==', true), orderBy('startedAtMillis', 'desc'), orderBy('__name__'), limit(25))));
+  await assertSucceeds(getDoc(doc(db('well'), resultPath)));
+  await assertSucceeds(getDocs(query(collection(db('well'), 'users/a/results'), where('complete', '==', true), orderBy('startedAtMillis', 'desc'), orderBy('__name__'), limit(25))));
   await assertFails(getDocs(query(collection(db('well'), 'users/a/results'), limit(25))));
   await assertFails(getDoc(doc(db('admin'), `${resultPath}/chunks/0`)));
 });
-test('administrator must use audited tracking; hidden fields cannot be injected', async () => {
+test('Spark administration reads tracking without detailed results', async () => {
   await draft(); await finalize();
-  await assertFails(getDoc(doc(db('admin'), 'users/a/tracking/PVT_run')));
-  await assertFails(getDocs(query(collection(db('admin'), 'users/a/tracking'), orderBy('startedAtMillis', 'desc'), orderBy('__name__'), limit(25))));
+  await assertSucceeds(getDoc(doc(db('admin'), 'users/a/tracking/PVT_run')));
+  await assertSucceeds(getDocs(query(collection(db('admin'), 'users/a/tracking'), orderBy('startedAtMillis', 'desc'), orderBy('__name__'), limit(25))));
   await assertFails(setDoc(doc(db('a'), 'users/a/tracking/fake'), { ownerUid: 'a', metrics: 'secret' }));
   await assertFails(updateDoc(doc(db('a'), 'users/a/tracking/PVT_run'), { summaryJson: 'secret' }));
 });
@@ -171,7 +181,7 @@ test('direct user lists cannot bypass the audited service', async () => {
   await assertFails(getDocs(workers(db('admin'))));
   await assertFails(getDocs(workers(db('well'))));
   await assertFails(getDocs(query(collection(db('well'), 'users'), where('organizationId', '==', 'mine-a'), where('role', '==', 'WORKER'), where('active', '==', true), where('wellbeingUid', '==', 'well'), orderBy('__name__'), limit(25))));
-  await assertFails(getDocs(query(collection(db('admin'), 'users'), where('organizationId', '==', 'mine-a'), where('role', '==', 'WELLBEING'), where('active', '==', true), limit(50))));
+  await assertSucceeds(getDocs(query(collection(db('admin'), 'users'), where('organizationId', '==', 'mine-a'), where('role', '==', 'WELLBEING'), where('active', '==', true), limit(50))));
   await assertFails(getDocs(query(collection(db('admin'), 'users'), where('role', '==', 'WORKER'), limit(25))));
   await assertFails(getDocs(query(collection(db('admin'), 'users'), where('organizationId', '==', 'mine-a'), where('role', '==', 'WORKER'))));
 });
@@ -197,7 +207,7 @@ test('larger deliveries use bounded write batches and cannot close without track
   complete.update(doc(client, resultPath), { complete: true });
   complete.set(doc(client, 'users/a/tracking/PVT_run'), { ownerUid: 'a', organizationId: 'mine-a', kind: 'PVT', status: 'COMPLETED', startedAtMillis: 100, receivedAt: serverTimestamp() });
   await assertSucceeds(complete.commit());
-  await assertFails(getDocs(query(collection(db('well'), `${resultPath}/chunks`), orderBy('index'), limit(100))));
+  await assertSucceeds(getDocs(query(collection(db('well'), `${resultPath}/chunks`), orderBy('index'), limit(100))));
 });
 
 
@@ -215,8 +225,33 @@ test('multiple assignments support revocation watches; empty list overrides stal
 test('followups and audit cannot be read or forged directly by any role', async () => {
   for (const uid of ['a','well','admin','foreign']) {
     for (const path of ['users/a/followups/fake', 'organizations/mine-a/audit/fake']) {
-      await assertFails(getDoc(doc(db(uid), path)));
+      if (uid === 'well' && path.startsWith('users/')) await assertSucceeds(getDoc(doc(db(uid), path)));
+      else await assertFails(getDoc(doc(db(uid), path)));
       await assertFails(setDoc(doc(db(uid), path), { text: 'forged', authorUid: uid }));
     }
   }
+});
+
+test('Spark directory is bounded and scoped to active assigned workers', async () => {
+  await env.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(), 'users/a'), {wellbeingUids:['well']}));
+  const directory = client => query(collection(client,'users'),where('organizationId','==','mine-a'),where('role','==','WORKER'),where('active','==',true),where('wellbeingUids','array-contains','well'),orderBy('__name__'),limit(25));
+  await assertSucceeds(getDocs(directory(db('well'))));
+  await assertFails(getDocs(directory(db('other-well'))));
+  await assertFails(getDocs(directory(db('foreign'))));
+  await assertSucceeds(getDocs(query(collection(db('admin'),'users'),where('organizationId','==','mine-a'),where('role','==','WORKER'),where('active','==',true),orderBy('__name__'),limit(25))));
+});
+test('Spark followups preserve author and cannot be edited, forged or read after revocation', async () => {
+  const path='users/a/followups/well_123';
+  const data={authorUid:'well',authorName:'well',workerUid:'a',text:'Seguimiento',createdAtMillis:Date.now(),createdAt:serverTimestamp()};
+  await assertSucceeds(setDoc(doc(db('well'),path),data));
+  await assertSucceeds(getDoc(doc(db('well'),path)));
+  await assertSucceeds(getDocs(query(collection(db('well'),'users/a/followups'),orderBy('createdAtMillis','desc'),orderBy('__name__'),limit(25))));
+  for(const uid of ['a','admin','foreign','other-well']) await assertFails(getDoc(doc(db(uid),path)));
+  await assertFails(updateDoc(doc(db('well'),path),{text:'Changed'}));
+  await assertFails(deleteDoc(doc(db('well'),path)));
+  for(const extra of [{authorUid:'admin'},{authorName:'Forged'},{workerUid:'b'},{text:''},{createdAtMillis:0},{extra:true}])
+    await assertFails(setDoc(doc(db('well'),'users/a/followups/well_456'),{...data,...extra}));
+  await env.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(),'users/a'),{wellbeingUids:[]}));
+  await assertFails(getDoc(doc(db('well'),path)));
+  await assertFails(setDoc(doc(db('well'),'users/a/followups/well_789'),data));
 });

@@ -37,14 +37,16 @@ class FirebasePreventiveRepository(private val db: FirebaseFirestore, private va
         }.await()
     }
 
-    private val api get() = ManagementApi(com.google.firebase.auth.FirebaseAuth.getInstance(db.app))
-    suspend fun saveAlert(alert: PreventiveAlert) {
-        // The server recomputes alerts from stored results; clients cannot forge measured values.
-        api.call("alerts.ensure", mapOf("workerUid" to alert.workerUid, "runId" to alert.runId))
-    }
-    suspend fun alertExists(workerUid: String, runId: String): Boolean = alerts(workerUid, runId).isNotEmpty()
-    suspend fun alerts(workerUid: String, runId: String): List<PreventiveAlert> =
-        api.call("alerts.list", mapOf("workerUid" to workerUid, "runId" to runId)).getAsJsonArray("alerts").map {
-            com.google.gson.Gson().fromJson(it, PreventiveAlert::class.java)
+    /** Derived from stored results and current thresholds; never persisted by clients. */
+    suspend fun alerts(workerUid: String, runId: String): List<PreventiveAlert> {
+        val row = db.collection("users").document(workerUid).collection("results").document(runId).get(Source.SERVER).await()
+        if (row.getBoolean("complete") != true || row.getString("status") != "COMPLETED") return emptyList()
+        check(row.getString("organizationId") == organizationId)
+        val configuration = load()
+        val uid = checkNotNull(com.google.firebase.auth.FirebaseAuth.getInstance(db.app).currentUser?.uid)
+        return PreventiveThresholds.evaluate(storedNumericMetrics(row.getString("summaryJson")), configuration.rules).map { (rule, value) ->
+            PreventiveAlert(workerUid, runId, organizationId, rule.metricKey, value, rule.operator,
+                rule.value, configuration.version, uid, System.currentTimeMillis())
         }
+    }
 }

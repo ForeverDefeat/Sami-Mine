@@ -70,27 +70,22 @@ fun RemoteResultScreen(worker: UserProfile, run: RemoteRun, chunks: List<String>
     var visibleAnswers by rememberSaveable(run.id) { mutableIntStateOf(25) }
     val scroll = rememberLazyListState()
     var preventiveAlerts by remember(run.id, worker.uid) { mutableStateOf<List<PreventiveAlert>>(emptyList()) }
-    LaunchedEffect(run.id, worker.uid) {
+    var alertError by remember(run.id, worker.uid) { mutableStateOf(false) }
+    LaunchedEffect(run.id, worker.uid, enabled) {
+        preventiveAlerts = emptyList(); alertError = false
+        if (!enabled) return@LaunchedEffect
         if (run.status == "COMPLETED") runCatching {
-            val editor = FirebaseAuth.getInstance().currentUser?.uid ?: return@runCatching
             val repo = FirebasePreventiveRepository(com.google.firebase.firestore.FirebaseFirestore.getInstance(), worker.organizationId)
-            val existing = repo.alerts(worker.uid, run.id)
-            if (existing.isNotEmpty()) { preventiveAlerts = existing; return@runCatching }
-            val config = repo.load()
-            if (config.version == 0 || config.rules.isEmpty()) return@runCatching
-            val metrics = numericResultMetrics(run.summaryJson)
-            preventiveAlerts = PreventiveThresholds.evaluate(metrics, config.rules).map { (rule, value) ->
-                PreventiveAlert(worker.uid, run.id, worker.organizationId, rule.metricKey, value, rule.operator, rule.value,
-                    config.version, editor, System.currentTimeMillis()).also { repo.saveAlert(it) }
-            }
-        }
+            preventiveAlerts = repo.alerts(worker.uid, run.id)
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it else alertError = true }
     }
     val primaryKeys = listOf("accuracyPercent", "medianCorrectRtMs", "medianGoRtMs", "medianDetectionRtMs", "medianHitRtMs", "medianReactionMillis", "responses", "correct", "goHits", "found", "attempted", "hitRate", "omissions", "goOmissions", "errors", "noGoCommissions", "falseAlarms", "correctPerMinute")
     val primary = data.metrics.sortedBy { primaryKeys.indexOf(it.key).let { position -> if (position < 0) Int.MAX_VALUE else position } }.take(6)
     LazyColumn(state = scroll, contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        if (alertError) item { Text("No se pudieron comprobar las alertas. Vuelve a abrir el resultado con conexión.", color = MaterialTheme.colorScheme.error) }
         if (preventiveAlerts.isNotEmpty()) item { ReferenceCard {
             Text("Alerta preventiva · uso interno", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
-            Text("Se superó un umbral configurado. Evalúa el resultado según el protocolo de Salud Ocupacional.")
+            Text("Calculada al consultar, con los umbrales actuales. Evalúa el resultado según el protocolo de Salud Ocupacional.")
             preventiveAlerts.forEach { Text("${it.metricKey}: ${it.observedValue} (límite ${it.operator.label.lowercase()} ${it.thresholdValue}) · regla v${it.thresholdVersion}") }
         } }
         item { Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -168,20 +163,6 @@ private fun ResultMetricCard(metric: RemoteMetric, modifier: Modifier = Modifier
     }
 }
 
-private fun numericResultMetrics(json: String?): Map<String, Double?> {
-    val root = runCatching { JsonParser.parseString(json ?: "{}").asJsonObject }.getOrNull() ?: return emptyMap()
-    val stored = root.getAsJsonArray("storedMetrics")
-    if (stored != null) return stored.mapNotNull { element -> runCatching {
-        val row = element.asJsonObject
-        val value = row.get("value")?.takeUnless { it.isJsonNull }?.asDouble
-        row.get("key").asString to value
-    }.getOrNull() }.toMap()
-    val metrics = root.getAsJsonObject("metrics") ?: return emptyMap()
-    val values = metrics.getAsJsonObject("values") ?: metrics
-    return values.entrySet().mapNotNull { (key, element) -> runCatching {
-        key to element.takeUnless { it.isJsonNull }?.asDouble
-    }.getOrNull() }.toMap()
-}
 
 @Composable
 private fun Disclosure(title: String, expanded: Boolean, toggle: () -> Unit) {
