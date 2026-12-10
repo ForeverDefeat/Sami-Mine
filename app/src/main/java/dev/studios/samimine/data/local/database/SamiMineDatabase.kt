@@ -12,13 +12,14 @@ import dev.studios.samimine.data.local.dao.SyncDao
 import dev.studios.samimine.data.local.dao.GuidedBatteryDao
 
 /**
- * v1 PVT, v2 cognitivas, v3 intervalos, v4 batería, autorreportes y métricas versionadas.
+ * v1 PVT, v2 cognitivas, v3 intervalos, v4 batería, autorreportes y métricas versionadas,
+ * v8 marcas de tiempo de la cola de envío (telemetría de sincronización).
  * Las migraciones conservan el historial; el contenedor no habilita recreación destructiva.
  * Los JSON exportados en app/schemas permiten revisar cada versión del contrato SQLite.
  */
 @Database(entities = [EvaluationEntity::class, AttemptEntity::class, CognitiveSessionEntity::class, CognitiveTrialEntity::class,
     AssessmentEntity::class, SelfReportEntity::class, MetricEntity::class, SyncEntry::class,
-    GuidedBatteryEntity::class, BatteryConfigCache::class], version = 7, exportSchema = true)
+    GuidedBatteryEntity::class, BatteryConfigCache::class], version = 8, exportSchema = true)
 abstract class SamiMineDatabase : RoomDatabase() {
     abstract fun sync(): SyncDao
     abstract fun evaluations(): EvaluationDao
@@ -27,6 +28,13 @@ abstract class SamiMineDatabase : RoomDatabase() {
     abstract fun guided(): GuidedBatteryDao
 
     companion object {
+        /** Existing queue rows keep null timestamps: their latency is unknown and is not estimated. */
+        val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sync_queue ADD COLUMN queuedAtMillis INTEGER")
+                db.execSQL("ALTER TABLE sync_queue ADD COLUMN syncedAtMillis INTEGER")
+            }
+        }
         val MIGRATION_6_7: Migration = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE self_reports ADD COLUMN definitionJson TEXT")

@@ -255,3 +255,23 @@ test('Spark followups preserve author and cannot be edited, forged or read after
   await assertFails(getDoc(doc(db('well'),path)));
   await assertFails(setDoc(doc(db('well'),'users/a/followups/well_789'),data));
 });
+
+test('sync telemetry: only the owner phone writes numeric counters; nobody reads it directly', async () => {
+  const report = (extra = {}) => ({ ownerUid: 'a', organizationId: 'mine-a', appVersionCode: 3, pending: 2, attention: 1, rejected: 0,
+    oldestPendingAgeMs: 60000, windowDelivered: 4, windowAttempts: 5, latencyAvgMs: 1000, latencyMaxMs: 5000, reportedAt: serverTimestamp(), ...extra });
+  const path = 'users/a/telemetry/sync';
+  await assertSucceeds(setDoc(doc(db('a'), path), report()));
+  await assertSucceeds(setDoc(doc(db('a'), path), report({ pending: 0, attention: 0 })));
+  // Other users, other documents and forged ownership or organization are rejected.
+  for (const uid of ['b', 'well', 'admin']) await assertFails(setDoc(doc(db(uid), path), report()));
+  await assertFails(setDoc(doc(db('a'), 'users/a/telemetry/other'), report()));
+  await assertFails(setDoc(doc(db('a'), 'users/b/telemetry/sync'), report()));
+  await assertFails(setDoc(doc(db('a'), path), report({ organizationId: 'other' })));
+  // No extra fields (results or metrics can never travel in telemetry) and coherent counters.
+  await assertFails(setDoc(doc(db('a'), path), report({ metrics: '{"rt":300}' })));
+  await assertFails(setDoc(doc(db('a'), path), report({ attention: 2, rejected: 1 })));
+  await assertFails(setDoc(doc(db('a'), path), report({ windowDelivered: 6 })));
+  await assertFails(setDoc(doc(db('a'), path), report({ latencyAvgMs: -1 })));
+  await assertFails(setDoc(doc(db('a'), path), report({ reportedAt: 123 })));
+  for (const uid of ['a', 'well', 'admin']) await assertFails(getDoc(doc(db(uid), path)));
+});

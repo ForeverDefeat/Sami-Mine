@@ -20,7 +20,7 @@ class GuidedBatteryPersistenceTest {
     private val definition = BatteryDefinition("default", "Demo", 1, "mine", listOf("PVT", "FLANKER"),
         mapOf("PVT" to "demo-pvt-v1", "FLANKER" to "demo-flanker-v2"))
     private fun open() {
-        db = Room.databaseBuilder(context, SamiMineDatabase::class.java, name).addMigrations(SamiMineDatabase.MIGRATION_5_6, SamiMineDatabase.MIGRATION_6_7).build()
+        db = Room.databaseBuilder(context, SamiMineDatabase::class.java, name).addMigrations(SamiMineDatabase.MIGRATION_5_6, SamiMineDatabase.MIGRATION_6_7, SamiMineDatabase.MIGRATION_7_8).build()
         repo = RoomEvaluationRepository(db)
     }
     @Before fun setup() { open() }

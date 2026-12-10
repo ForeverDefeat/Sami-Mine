@@ -95,4 +95,4 @@ internal fun displayTitle(title: String) = when (title) {
     else -> title
 }
 internal fun statusLabel(status: String) = when (status) { "COMPLETED" -> "Completada"; "INCOMPLETE", "INTERRUPTED" -> "Interrumpida"; "INVALID" -> "No válida"; "OMITTED" -> "Omitida"; "ABANDONED" -> "Abandonada"; else -> status }
-internal fun syncLabel(status: String) = when (status) { "PENDING" -> "Pendiente"; "SENDING" -> "Enviando"; "SYNCED" -> "Sincronizado"; else -> "Requiere atención" }
+internal fun syncLabel(status: String) = when (status) { "PENDING" -> "Pendiente"; "SENDING" -> "Enviando"; "SYNCED" -> "Sincronizado"; "REJECTED" -> "Rechazado: requiere revisión"; else -> "Requiere atención" }

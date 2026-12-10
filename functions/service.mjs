@@ -1,8 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { FieldValue, FieldPath } from 'firebase-admin/firestore';
 import { ensureAlerts } from './alerts.mjs';
+import { listAccessRequests, resolveAccessRequest, RequestError } from './access-requests.mjs';
+import { ServiceError } from './service-error.mjs';
+import { summarizeSyncTelemetry } from './telemetry.mjs';
 
-export class ServiceError extends Error { constructor(status, message) { super(message); this.status = status; } }
+export { ServiceError };
 const fail = (status, message) => { throw new ServiceError(status, message); };
 const roles = ['WORKER', 'WELLBEING', 'ADMIN'];
 const id = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -286,6 +289,29 @@ export function createManagementService(db, auth) {
             db.collectionGroup('alerts').where('organizationId', '==', actor.organizationId).get()]);
           return filteredDashboard(workers, tracking.docs.map(d => ({ id: d.id, ...d.data() })), alerts.docs.map(d => d.data()), input.filters);
         });
+      }
+      if (action === 'sync.telemetry') {
+        admin(actor);
+        return audited(actor, action, 'syncTelemetry', async () => {
+          const workers = (await listUsers(actor)).filter(p => p.role === 'WORKER' && p.active);
+          const reports = await db.collectionGroup('telemetry').where('organizationId', '==', actor.organizationId).get();
+          return summarizeSyncTelemetry(workers, reports.docs.filter(d => d.id === 'sync').map(d => ({ ...d.data(),
+            reportedAtMillis: d.get('reportedAt')?.toMillis() ?? 0 })));
+        });
+      }
+      if (action === 'accessRequests.list' || action === 'accessRequests.resolve') {
+        admin(actor);
+        try {
+          if (action === 'accessRequests.list') {
+            return await audited(actor, action, 'accessRequests', () => listAccessRequests(db, actor.organizationId, { status: input.status ?? 'PENDING', after: input.after }));
+          }
+          const resolved = await resolveAccessRequest(db, actor.organizationId, uid, input);
+          await audit(actor, action, `accessRequests/${resolved.id}`, 'OK', { status: resolved.status });
+          return resolved;
+        } catch (error) {
+          if (error instanceof RequestError) fail(error.status, error.message);
+          throw error;
+        }
       }
       if (action === 'audit.list') {
         admin(actor);

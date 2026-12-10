@@ -59,6 +59,22 @@ service cloud.firestore {
         && data.kind == result.kind && data.status == result.status && data.startedAtMillis == result.startedAtMillis
         && data.receivedAt is timestamp && data.receivedAt == request.time;
     }
+    function count(value) { return value is int && value >= 0 && value <= 1000000; }
+    function duration(value) { return value is int && value >= 0 && value <= 315360000000; }
+    // Sync telemetry: technical counters of the phone's send queue. No results, metrics or free text.
+    function validSyncTelemetry(data, uid) {
+      return data.keys().hasAll(['ownerUid', 'organizationId', 'appVersionCode', 'pending', 'attention', 'rejected', 'oldestPendingAgeMs',
+          'windowDelivered', 'windowAttempts', 'latencyAvgMs', 'latencyMaxMs', 'reportedAt'])
+        && data.keys().hasOnly(['ownerUid', 'organizationId', 'appVersionCode', 'pending', 'attention', 'rejected', 'oldestPendingAgeMs',
+          'windowDelivered', 'windowAttempts', 'latencyAvgMs', 'latencyMaxMs', 'reportedAt'])
+        && data.ownerUid == uid && data.organizationId == user(uid).organizationId
+        && data.appVersionCode is int && data.appVersionCode >= 1 && data.appVersionCode <= 2100000000
+        && count(data.pending) && count(data.attention) && count(data.rejected) && data.attention + data.rejected <= data.pending
+        && count(data.windowDelivered) && count(data.windowAttempts) && data.windowDelivered <= data.windowAttempts
+        && duration(data.oldestPendingAgeMs) && duration(data.latencyAvgMs) && duration(data.latencyMaxMs)
+        && data.latencyAvgMs <= data.latencyMaxMs
+        && data.reportedAt is timestamp && data.reportedAt == request.time;
+    }
     match /users/{uid} {
       allow get: if signedIn() && (request.auth.uid == uid ||
         (sameOrganization(uid) && (administrator() || assigned(uid))));
@@ -111,6 +127,11 @@ service cloud.firestore {
         allow update, delete: if false;
       }
       match /alerts/{runId} { allow read, write: if false; }
+      // Written by the owner's phone after each sync run; read only by the audited service (Administration).
+      match /telemetry/{docId} {
+        allow create, update: if docId == 'sync' && owner(uid) && validSyncTelemetry(request.resource.data, uid);
+        allow read, delete: if false;
+      }
     }
     // Organization-scoped battery configuration. Catalog approvals are provisioned externally,
     // never by the administration screen. Published versions cannot be rewritten or deleted.

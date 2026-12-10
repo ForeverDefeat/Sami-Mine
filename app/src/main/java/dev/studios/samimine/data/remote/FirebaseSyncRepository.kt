@@ -5,6 +5,7 @@ import androidx.work.*
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.*
 import com.google.gson.*
+import dev.studios.samimine.BuildConfig
 import dev.studios.samimine.data.local.database.SamiMineDatabase
 import dev.studios.samimine.data.local.entity.SyncEntry
 import dev.studios.samimine.domain.model.UserRole
@@ -12,6 +13,7 @@ import dev.studios.samimine.domain.model.BatteryRunStatus
 import dev.studios.samimine.domain.repository.SyncRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
 
 data class UploadPayload(val title: String, val status: String, val startedAtMillis: Long, val summary: String, val chunks: List<String>)
@@ -159,13 +161,33 @@ class FirebaseSyncRepository(
                 database.sync().update(entry.kind, entry.runId, "SYNCED")
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
-                database.sync().update(entry.kind, entry.runId, "ATTENTION", accessError(failure))
+                // Inconsistent payloads (conflicting deliveries, broken local records) are rejected, not just retried.
+                val state = if (failure is IllegalStateException) "REJECTED" else "ATTENTION"
+                database.sync().update(entry.kind, entry.runId, state, accessError(failure))
                 val permanent = failure is AccessDenied || failure is IllegalStateException ||
                     (failure is FirebaseFirestoreException && failure.code in setOf(FirebaseFirestoreException.Code.PERMISSION_DENIED, FirebaseFirestoreException.Code.UNAUTHENTICATED, FirebaseFirestoreException.Code.INVALID_ARGUMENT))
                 if (!permanent) allDelivered = false
             }
         }
+        reportTelemetry(uid, profile.organizationId)
         return allDelivered
+    }
+
+    /** Best effort: telemetry never delays or fails the delivery of results. */
+    private suspend fun reportTelemetry(uid: String, organizationId: String) {
+        try {
+            if (auth.currentUser?.uid != uid) return
+            val report = SyncTelemetry.from(database.sync().all(uid), System.currentTimeMillis())
+            withTimeoutOrNull(15_000) {
+                db.collection("users").document(uid).collection("telemetry").document("sync").set(mapOf(
+                    "ownerUid" to uid, "organizationId" to organizationId, "appVersionCode" to BuildConfig.VERSION_CODE,
+                    "pending" to report.pending, "attention" to report.attention, "rejected" to report.rejected,
+                    "oldestPendingAgeMs" to report.oldestPendingAgeMs, "windowDelivered" to report.windowDelivered,
+                    "windowAttempts" to report.windowAttempts, "latencyAvgMs" to report.latencyAvgMs,
+                    "latencyMaxMs" to report.latencyMaxMs, "reportedAt" to FieldValue.serverTimestamp())).await()
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { }
     }
     private fun checkOwner(uid: String) { if (auth.currentUser?.uid != uid) throw AccessDenied() }
 }

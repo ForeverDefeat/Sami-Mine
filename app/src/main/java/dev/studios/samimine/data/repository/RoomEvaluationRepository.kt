@@ -186,9 +186,12 @@ class RoomEvaluationRepository(private val database: SamiMineDatabase) : Evaluat
     /** Runs inside the same transaction as every terminal write; IGNORE preserves acknowledgments. */
     private suspend fun enqueueClosed() {
         val uidRows = database.openHelper.writableDatabase
-        uidRows.execSQL("INSERT OR IGNORE INTO sync_queue SELECT 'PVT', id, workerId, 'PENDING', 0, NULL FROM evaluations WHERE status != 'IN_PROGRESS'")
-        uidRows.execSQL("INSERT OR IGNORE INTO sync_queue SELECT 'COGNITIVE', id, workerId, 'PENDING', 0, NULL FROM cognitive_sessions WHERE status != 'IN_PROGRESS'")
-        uidRows.execSQL("INSERT OR IGNORE INTO sync_queue SELECT 'ASSESSMENT', id, workerId, 'PENDING', 0, NULL FROM assessment_sessions WHERE status != 'IN_PROGRESS'")
-        uidRows.execSQL("INSERT OR IGNORE INTO sync_queue SELECT 'REPORT', id, workerId, 'PENDING', 0, NULL FROM self_reports")
+        // Explicit columns: queuedAtMillis marks when the result became available to send (telemetry latency).
+        val now = System.currentTimeMillis()
+        val insert = "INSERT OR IGNORE INTO sync_queue (kind, runId, workerId, state, attempts, error, queuedAtMillis) SELECT ?, id, workerId, 'PENDING', 0, NULL, ? FROM"
+        uidRows.execSQL("$insert evaluations WHERE status != 'IN_PROGRESS'", arrayOf<Any>("PVT", now))
+        uidRows.execSQL("$insert cognitive_sessions WHERE status != 'IN_PROGRESS'", arrayOf<Any>("COGNITIVE", now))
+        uidRows.execSQL("$insert assessment_sessions WHERE status != 'IN_PROGRESS'", arrayOf<Any>("ASSESSMENT", now))
+        uidRows.execSQL("$insert self_reports", arrayOf<Any>("REPORT", now))
     }
 }
