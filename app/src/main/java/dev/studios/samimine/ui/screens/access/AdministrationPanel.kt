@@ -3,6 +3,7 @@ package dev.studios.samimine.ui.screens.access
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -28,7 +29,8 @@ private fun auditAction(value: String) = when (value) {
     "users.resume" -> "Recuperar operación"; "operations.list" -> "Consultar operaciones pendientes"
     "wellbeing.list" -> "Consultar responsables"; "runs.list" -> "Consultar historial"; "runs.detail" -> "Consultar evaluación"
     "followups.add" -> "Añadir seguimiento"; "followups.list" -> "Consultar seguimientos"
-    "dashboard" -> "Consultar indicadores"; "audit.list" -> "Consultar auditoría"
+    "dashboard" -> "Consultar indicadores"; "audit.list" -> "Consultar auditoría"; "sync.telemetry" -> "Consultar sincronización"
+    "accessRequests.list" -> "Consultar solicitudes de acceso"; "accessRequests.resolve" -> "Atender solicitud de acceso"
     "battery.get" -> "Consultar batería"; "battery.save" -> "Guardar borrador de batería"; "battery.publish" -> "Publicar batería"
     "alerts.list", "alerts.ensure" -> "Consultar alertas"; "assignments.migrate" -> "Migrar asignaciones"
     else -> "Operación administrativa"
@@ -39,14 +41,16 @@ private fun auditResult(value: String) = when (value) { "OK" -> "Completado"; "P
 internal fun AdministrationPanel(api: ManagementApi, actor: UserProfile, enabled: Boolean) {
     var section by remember { mutableStateOf("Cuentas") }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-            listOf("Cuentas", "Indicadores", "Auditoría").forEach { label ->
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Cuentas", "Solicitudes", "Indicadores", "Sincronización", "Auditoría").forEach { label ->
                 FilterChip(section == label, { section = label }, label = { Text(label) }, enabled = enabled)
             }
         }
         key(section) { when (section) {
             "Cuentas" -> AccountAdministration(api, actor, enabled)
+            "Solicitudes" -> AccessRequestsPanel(api, enabled)
             "Indicadores" -> DashboardPanel(api, enabled)
+            "Sincronización" -> SyncTelemetryPanel(api, enabled)
             else -> AuditPanel(api, enabled)
         } }
     }
@@ -108,16 +112,16 @@ private fun AccountAdministration(api: ManagementApi, actor: UserProfile, enable
 
 @Composable
 private fun AccountEditor(api: ManagementApi, current: UserProfile?, responsible: List<UserProfile>, enabled: Boolean,
-    dismiss: () -> Unit, saved: () -> Unit) {
+    dismiss: () -> Unit, saved: () -> Unit, prefill: AccountPrefill? = null) {
     val scope = rememberCoroutineScope()
-    var name by remember(current?.uid) { mutableStateOf(current?.name.orEmpty()) }
-    var area by remember(current?.uid) { mutableStateOf(current?.area.orEmpty()) }
-    var employment by remember(current?.uid) { mutableStateOf(current?.employment.orEmpty()) }
+    var name by remember(current?.uid) { mutableStateOf(current?.name ?: prefill?.name.orEmpty()) }
+    var area by remember(current?.uid) { mutableStateOf(current?.area ?: prefill?.area.orEmpty()) }
+    var employment by remember(current?.uid) { mutableStateOf(current?.employment ?: prefill?.employment.orEmpty()) }
     var shift by remember(current?.uid) { mutableStateOf(current?.shift.orEmpty()) }
-    var role by remember(current?.uid) { mutableStateOf(current?.role ?: UserRole.WORKER) }
+    var role by remember(current?.uid) { mutableStateOf(current?.role ?: prefill?.role ?: UserRole.WORKER) }
     var active by remember(current?.uid) { mutableStateOf(current?.active ?: true) }
     var ids by remember(current?.uid) { mutableStateOf(current?.responsibleUids.orEmpty()) }
-    var email by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf(prefill?.email.orEmpty()) }
     // Passwords are intentionally never saved to SavedStateHandle, preferences, or logs.
     var password by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -228,6 +232,151 @@ private fun DashboardPanel(api: ManagementApi, enabled: Boolean) {
                 Text("Completadas: ${row.get("completed").asInt} · Alertas: ${row.get("alerts").asInt}")
             } }
         }
+    }
+}
+
+internal fun durationLabel(millis: Long): String = when {
+    millis < 60_000 -> "menos de 1 min"
+    millis < 3_600_000 -> "${millis / 60_000} min"
+    millis < 172_800_000 -> "${millis / 3_600_000} h ${(millis % 3_600_000) / 60_000} min"
+    else -> "${millis / 86_400_000} días"
+}
+internal fun syncHealthLabel(state: String) = when (state) {
+    "REJECTED" -> "Envíos rechazados por inconsistencia"; "ATTENTION" -> "Errores de envío, reintentando"
+    "STALE" -> "Pendientes sin reportar hace más de 24 h"; "PENDING" -> "Envíos pendientes"
+    "NO_REPORT" -> "Sin reporte (app antigua o sin sincronizar)"; else -> "Al día"
+}
+private fun JsonObject.long(key: String) = get(key)?.takeUnless { it.isJsonNull }?.asLong
+private fun JsonObject.number(key: String) = get(key)?.takeUnless { it.isJsonNull }?.asDouble
+
+/**
+ * Monitor de seguimiento operativo (doc_dashboards.md §3): technical sync health reported by each phone.
+ * No results or metrics: Administration must not see cognitive data.
+ */
+@Composable
+private fun SyncTelemetryPanel(api: ManagementApi, enabled: Boolean) {
+    val scope = rememberCoroutineScope()
+    var data by remember { mutableStateOf<JsonObject?>(null) }; var error by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }
+    fun load() { scope.launch {
+        busy = true; error = null
+        try { data = api.call("sync.telemetry") }
+        catch (e: CancellationException) { throw e } catch (e: Exception) { error = failureMessage(e) } finally { busy = false }
+    } }
+    LaunchedEffect(Unit) { load() }
+    LazyColumn(contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item { Text("Seguimiento de sincronización", style = MaterialTheme.typography.titleLarge) }
+        item { Text("Cada teléfono informa su cola de envío al sincronizar. Un teléfono sin internet no puede informar: revisa la hora del último reporte. Solo datos técnicos, sin resultados.") }
+        item { OutlinedButton({ load() }, enabled = enabled && !busy) { Text("Actualizar") } }
+        if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+        data?.let { result ->
+            val summary = result.getAsJsonObject("summary")
+            val days = result.get("windowDays").asInt
+            item { ReferenceCard {
+                Text("Últimos $days días", style = MaterialTheme.typography.titleMedium)
+                Text("Tasa de sincronización exitosa: ${summary.number("successRate")?.let { "%.1f %%".format(it * 100) } ?: "sin envíos"}")
+                Text("Envíos confirmados: ${summary.get("delivered").asInt} de ${summary.get("attempts").asInt} intentos")
+                Text("Latencia de entrega: media ${summary.long("latencyAvgMs")?.let(::durationLabel) ?: "—"} · máxima ${summary.long("latencyMaxMs")?.let(::durationLabel) ?: "—"}")
+            } }
+            item { ReferenceCard {
+                Text("Estado actual", style = MaterialTheme.typography.titleMedium)
+                Text("Registros pendientes en cola: ${summary.get("pending").asInt}" +
+                    (summary.long("oldestPendingAgeMs")?.takeIf { it > 0 }?.let { " · el más antiguo hace ${durationLabel(it)}" } ?: ""))
+                Text("Errores de envío en reintento: ${summary.get("attention").asInt}")
+                Text("Rechazados por inconsistencia: ${summary.get("rejected").asInt}")
+                Text("Teléfonos que informan: ${summary.get("reporting").asInt} de ${summary.get("workers").asInt} trabajadores activos")
+                if (summary.get("stale").asInt > 0) Text("Con pendientes y sin reportar hace más de 24 h: ${summary.get("stale").asInt}", color = MaterialTheme.colorScheme.error)
+            } }
+            val rows = result.getAsJsonArray("rows").map { it.asJsonObject }
+            if (rows.isEmpty()) item { Text("No hay trabajadores activos.") }
+            items(rows, key = { it.get("uid").asString }) { row -> ReferenceCard {
+                val state = row.get("state").asString
+                Text(row.get("name").asString, style = MaterialTheme.typography.titleMedium)
+                Text(listOf(row.get("area").asString, syncHealthLabel(state)).filter { it.isNotBlank() }.joinToString(" · "),
+                    color = if (state in setOf("REJECTED", "ATTENTION", "STALE")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                if (row.get("reported").asBoolean) {
+                    Text("Pendientes: ${row.get("pending").asInt} · En reintento: ${row.get("attention").asInt} · Rechazados: ${row.get("rejected").asInt}")
+                    row.long("oldestPendingAgeMs")?.takeIf { it > 0 }?.let { Text("Pendiente más antiguo: hace ${durationLabel(it)}") }
+                    Text("Confirmados ($days días): ${row.get("windowDelivered").asInt} de ${row.get("windowAttempts").asInt} intentos · latencia media ${durationLabel(row.get("latencyAvgMs").asLong)}")
+                    Text("Último reporte: ${managementDate(row.get("lastReportMillis").asLong)} · versión de la app ${row.get("appVersionCode").asInt}", style = MaterialTheme.typography.bodySmall)
+                }
+            } }
+        }
+    }
+}
+
+/** Data from a credential request on the download site, used to pre-fill a new account. */
+internal data class AccountPrefill(val name: String, val email: String, val area: String, val employment: String, val role: UserRole)
+
+private fun requestReason(value: String) = when (value) {
+    "NEW_ACCOUNT" -> "Cuenta nueva"; "FORGOT_PASSWORD" -> "Olvidó su contraseña"; "ACCOUNT_LOCKED" -> "Cuenta bloqueada"; else -> "Otro motivo"
+}
+private fun JsonObject.text(key: String) = get(key)?.takeUnless { it.isJsonNull }?.asString.orEmpty()
+
+@Composable
+private fun AccessRequestsPanel(api: ManagementApi, enabled: Boolean) {
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf("PENDING") }
+    var entries by remember { mutableStateOf<List<JsonObject>>(emptyList()) }; var more by remember { mutableStateOf(false) }
+    var responsible by remember { mutableStateOf<List<UserProfile>>(emptyList()) }
+    var busy by remember { mutableStateOf(false) }; var error by remember { mutableStateOf<String?>(null) }
+    var creatingFrom by remember { mutableStateOf<JsonObject?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    fun run(action: suspend () -> Unit) { scope.launch {
+        busy = true; error = null
+        try { action() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = failureMessage(e) } finally { busy = false }
+    } }
+    suspend fun refresh(append: Boolean = false) {
+        val result = api.call("accessRequests.list", mapOf("status" to status, "after" to if (append) entries.lastOrNull()?.text("id") else null))
+        val page = result.getAsJsonArray("requests").map { it.asJsonObject }
+        entries = if (append) entries + page else page; more = result.get("more").asBoolean
+    }
+    suspend fun resolve(row: JsonObject, outcome: String, note: String) {
+        api.call("accessRequests.resolve", mapOf("requestId" to row.text("id"), "status" to outcome, "note" to note))
+        notice = if (outcome == "ATTENDED") "Solicitud ${row.text("reference")} marcada como atendida." else "Solicitud ${row.text("reference")} rechazada."
+        refresh()
+    }
+    LaunchedEffect(status) { run { refresh() } }
+    LazyColumn(contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item { Text("Solicitudes de acceso", style = MaterialTheme.typography.titleLarge)
+            Text("Pedidos enviados desde el sitio de descargas. Verifica la identidad de la persona antes de entregar credenciales: el código de la solicitud no es una prueba de identidad.") }
+        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("PENDING" to "Pendientes", "ATTENDED" to "Atendidas", "REJECTED" to "Rechazadas").forEach { (value, label) ->
+                FilterChip(status == value, { status = value; notice = null }, label = { Text(label) }, enabled = enabled && !busy)
+            }
+        } }
+        if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        notice?.let { item { Text(it, color = MaterialTheme.colorScheme.primary) } }
+        error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+        if (!busy && error == null && entries.isEmpty()) item { Text(if (status == "PENDING") "No hay solicitudes pendientes." else "No hay solicitudes en esta lista.") }
+        items(entries, key = { it.text("id") }) { row -> ReferenceCard {
+            val role = if (row.text("role") == "WELLBEING") UserRole.WELLBEING else UserRole.WORKER
+            Text(row.text("name"), style = MaterialTheme.typography.titleMedium)
+            Text("${requestReason(row.text("reason"))} · Código ${row.text("reference")}")
+            row.getAsJsonArray("otherReferences")?.map { it.asString }?.takeIf { it.isNotEmpty() }?.let {
+                Text("Reenviada con los códigos ${it.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
+            }
+            Text(row.text("email"))
+            Text(listOf(role.label, row.text("position"), row.text("area")).filter { it.isNotBlank() }.joinToString(" · "))
+            row.text("documentId").takeIf { it.isNotBlank() }?.let { Text("Documento: $it") }
+            row.text("message").takeIf { it.isNotBlank() }?.let { Text("Mensaje: $it", style = MaterialTheme.typography.bodySmall) }
+            Text(managementDate(row.get("createdAtMillis").asLong), style = MaterialTheme.typography.bodySmall)
+            if (status == "PENDING") Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (row.text("reason") == "NEW_ACCOUNT") Button({ run {
+                    if (responsible.isEmpty()) responsible = api.profiles(api.call("wellbeing.list"))
+                    creatingFrom = row
+                } }, enabled = enabled && !busy) { Text("Crear cuenta") }
+                else Button({ run { resolve(row, "ATTENDED", "Atendida desde Administración") } }, enabled = enabled && !busy) { Text("Marcar atendida") }
+                OutlinedButton({ run { resolve(row, "REJECTED", "Rechazada desde Administración") } }, enabled = enabled && !busy) { Text("Rechazar") }
+            }
+        } }
+        if (more) item { OutlinedButton({ run { refresh(true) } }, enabled = enabled && !busy) { Text("Cargar más solicitudes") } }
+    }
+    creatingFrom?.let { row ->
+        val role = if (row.text("role") == "WELLBEING") UserRole.WELLBEING else UserRole.WORKER
+        AccountEditor(api, null, responsible, enabled, dismiss = { creatingFrom = null },
+            saved = { creatingFrom = null; run { resolve(row, "ATTENDED", "Cuenta creada desde la solicitud") } },
+            prefill = AccountPrefill(row.text("name"), row.text("email"), row.text("area"), row.text("position"), role))
     }
 }
 

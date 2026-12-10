@@ -154,3 +154,22 @@ integration('battery edits and publication are audited, revision checked, atomic
   assert.equal((await db.collection('organizations/mine-a/batteryVersions').get()).size,1);
   assert.ok((await execute('admin',{action:'audit.list'})).entries.some(x=>x.action==='battery.publish'));
 });
+
+integration('sync telemetry is admin-only, audited, scoped to the organization and free of results', async () => {
+  const { Timestamp } = await import('firebase-admin/firestore');
+  const report = (uid, organizationId, extra = {}) => db.doc(`users/${uid}/telemetry/sync`).set({ ownerUid: uid, organizationId, appVersionCode: 3,
+    pending: 2, attention: 1, rejected: 0, oldestPendingAgeMs: 60000, windowDelivered: 4, windowAttempts: 5, latencyAvgMs: 1000, latencyMaxMs: 3000,
+    reportedAt: Timestamp.now(), ...extra });
+  await report('worker', 'mine-a');
+  await report('foreign', 'mine-b', { pending: 50 });
+  const value = await execute('admin', { action: 'sync.telemetry' });
+  assert.equal(value.summary.workers, 1);
+  assert.equal(value.summary.pending, 2);
+  assert.equal(value.summary.successRate, 0.8);
+  assert.deepEqual(value.rows.map(r => [r.uid, r.state]), [['worker', 'ATTENTION']]);
+  const json = JSON.stringify(value); for (const key of ['summaryJson', 'responses', 'metrics']) assert.ok(!json.includes(key));
+  assert.ok((await execute('admin', { action: 'audit.list' })).entries.some(x => x.action === 'sync.telemetry'));
+  await denied(execute('well', { action: 'sync.telemetry' }));
+  await denied(execute('worker', { action: 'sync.telemetry' }));
+  assert.equal((await execute('foreign', { action: 'sync.telemetry' })).summary.workers, 0);
+});

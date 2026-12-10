@@ -109,9 +109,9 @@ class LocalEncryptionTest {
         }
         Room.databaseBuilder(context, SamiMineDatabase::class.java, name)
             .openHelperFactory(EncryptedOpenHelperFactory(context) { cipher.databasePassphrase() })
-            .addMigrations(SamiMineDatabase.MIGRATION_6_7).build().use { migrated ->
+            .addMigrations(SamiMineDatabase.MIGRATION_6_7, SamiMineDatabase.MIGRATION_7_8).build().use { migrated ->
                 assertEquals(listOf("pending-v6"), migrated.sync().pending("worker-v6").map(SyncEntry::runId))
-                assertEquals(7, migrated.openHelper.writableDatabase.version)
+                assertEquals(8, migrated.openHelper.writableDatabase.version)
             }
         assertFalse(PlaintextDatabaseEncryptor.isPlaintext(file))
         encrypted(name).use { assertEquals(1, it.sync().pending("worker-v6").size) }

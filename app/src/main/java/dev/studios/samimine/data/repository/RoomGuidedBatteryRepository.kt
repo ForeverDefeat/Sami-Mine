@@ -101,11 +101,11 @@ class RoomGuidedBatteryRepository(private val db: SamiMineDatabase) : GuidedBatt
     private suspend fun persist(run: GuidedBatteryRun) {
         run.validate()
         dao.update(run.toEntity())
-        if (run.terminal) db.sync().enqueue(SyncEntry("BATTERY", run.id, run.workerId, "PENDING", 0, null))
+        if (run.terminal) db.sync().enqueue(SyncEntry("BATTERY", run.id, run.workerId, "PENDING", 0, null, queuedAtMillis = System.currentTimeMillis()))
     }
     private suspend fun enqueueAttempts(run: GuidedBatteryRun) {
         run.steps.flatMap { it.attempts }.filter { it.status != "IN_PROGRESS" }.forEach {
-            db.sync().enqueue(SyncEntry(it.kind, it.runId, run.workerId, "PENDING", 0, null))
+            db.sync().enqueue(SyncEntry(it.kind, it.runId, run.workerId, "PENDING", 0, null, queuedAtMillis = System.currentTimeMillis()))
         }
     }
 }
